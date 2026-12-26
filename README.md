@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/xiby/faixa.png" width="100%" alt="A faixa do Xiby Smooth no topo de um monitor ultrawide: escudo e música à esquerda, apps no centro, memória, processador, temperaturas, clima e relógio à direita"></p>
+<p align="center"><img src="docs/images/xiby/visao-geral.jpg" width="100%" alt="O Xiby Smooth: a faixa no topo da tela, com música, apps, memória, processador, temperaturas, clima e relógio; abaixo, o painel inicial com o Spotify tocando e o painel das temperaturas"></p>
 <h1 align="center">Xiby Smooth</h1>
 <p align="center">A minha versão do <a href="https://github.com/fursonek/smooth">Smooth</a>, do <a href="https://github.com/fursonek">fursonek</a>, com algumas mudanças para o meu uso.</p>
 
