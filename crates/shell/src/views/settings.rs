@@ -608,17 +608,13 @@ fn gear(l: &mut List) {
     if found.devices.contains(&Device::Mouse) {
         l.section(tr("Mouse"));
         let dpi = cfg.lighting.dpi.or(found.dpi);
-        let picks: Vec<(String, bool, Change)> = [400u16, 800, 1600, 3200]
-            .into_iter()
-            .map(|v| (v.to_string(), dpi == Some(v), Rc::new(move |c: &mut Config| c.lighting.dpi = Some(v)) as Change))
-            .collect();
+        let picks: Vec<(String, bool, Change)> =
+            [400u16, 800, 1600, 3200].into_iter().map(|v| (v.to_string(), dpi == Some(v), Rc::new(move |c: &mut Config| c.lighting.dpi = Some(v)) as Change)).collect();
         let items: Vec<Pick> = picks.iter().map(|(s, on, f)| (s.as_str(), *on, f.clone())).collect();
         l.pick(tr("Sensitivity (DPI)"), &dpi.filter(|d| ![400, 800, 1600, 3200].contains(d)).map(|d| format!("{d} DPI")).unwrap_or_default(), &items);
         let hz = cfg.lighting.polling.or(found.polling);
-        let picks: Vec<(String, bool, Change)> = [125u16, 500, 1000]
-            .into_iter()
-            .map(|v| (format!("{v} Hz"), hz == Some(v), Rc::new(move |c: &mut Config| c.lighting.polling = Some(v)) as Change))
-            .collect();
+        let picks: Vec<(String, bool, Change)> =
+            [125u16, 500, 1000].into_iter().map(|v| (format!("{v} Hz"), hz == Some(v), Rc::new(move |c: &mut Config| c.lighting.polling = Some(v)) as Change)).collect();
         let items: Vec<Pick> = picks.iter().map(|(s, on, f)| (s.as_str(), *on, f.clone())).collect();
         l.pick(tr("Polling rate"), tr("How often the mouse reports"), &items);
     }
@@ -632,7 +628,9 @@ fn gear(l: &mut List) {
     l.field(tr("Shortcut"), tr("As Ctrl+Alt+1"), Field::MacroKeys, "Ctrl+Alt+1");
     l.field(tr("Text"), tr("What it types"), Field::MacroText, tr("Hello{enter}"));
     l.button(tr("New macro"), "", tr("Add"), Act::MacroAdd);
-    l.note(tr("Keys in braces: {enter} {tab} {esc} {backspace} {del} {up} {down} {left} {right} {home} {end} {f1}…{f24}, together as {ctrl+c} or {win+d}, and {wait 300} for a pause in milliseconds."));
+    l.note(tr(
+        "Keys in braces: {enter} {tab} {esc} {backspace} {del} {up} {down} {left} {right} {home} {end} {f1}…{f24}, together as {ctrl+c} or {win+d}, and {wait 300} for a pause in milliseconds.",
+    ));
 }
 
 fn light(l: &mut List, s: Setting) {

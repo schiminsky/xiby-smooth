@@ -173,10 +173,7 @@ fn login(http: &reqwest::blocking::Client, client_id: &str) -> Result<(Token, St
             Err(e) => return Err(e.to_string()),
         }
     };
-    let (t, refresh) = ask_token(
-        http,
-        &[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", client_id), ("code_verifier", verifier.secret())],
-    )?;
+    let (t, refresh) = ask_token(http, &[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", client_id), ("code_verifier", verifier.secret())])?;
     Ok((t, refresh.ok_or("Spotify sent no refresh token")?))
 }
 
@@ -441,19 +438,11 @@ fn device(device_id: String, volume: u8, cache: PathBuf, sh: Shared) {
                 };
                 let session = Session::new(cfg, c);
                 let mixer = mixer::find(None).ok_or("no mixer")?(MixerConfig::default()).map_err(|e| e.to_string())?;
-                let player = Player::new(
-                    PlayerConfig { bitrate: Bitrate::Bitrate320, normalisation: true, ..Default::default() },
-                    session.clone(),
-                    mixer.get_soft_volume(),
-                    || Box::new(Output::open(AudioFormat::default())) as Box<dyn Sink>,
-                );
+                let player = Player::new(PlayerConfig { bitrate: Bitrate::Bitrate320, normalisation: true, ..Default::default() }, session.clone(), mixer.get_soft_volume(), || {
+                    Box::new(Output::open(AudioFormat::default())) as Box<dyn Sink>
+                });
                 let mut events = player.get_player_event_channel();
-                let conf = ConnectConfig {
-                    name: DEVICE.into(),
-                    device_type: DeviceType::Computer,
-                    initial_volume: (volume as u32 * u16::MAX as u32 / 100) as u16,
-                    ..Default::default()
-                };
+                let conf = ConnectConfig { name: DEVICE.into(), device_type: DeviceType::Computer, initial_volume: (volume as u32 * u16::MAX as u32 / 100) as u16, ..Default::default() };
                 // Just after sleep the network may still be coming back: give up after 30 s.
                 let (spirc, task) = tokio::time::timeout(Duration::from_secs(30), Spirc::new(conf, session.clone(), cred, player, mixer))
                     .await

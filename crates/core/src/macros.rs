@@ -151,14 +151,7 @@ mod tests {
     fn what_a_macro_does() {
         assert_eq!(
             steps("oi{enter}{ctrl+shift+esc}{espera 300}x{nada}{"),
-            vec![
-                Step::Type("oi".into()),
-                Step::Press(vec![], 0x0D),
-                Step::Press(vec![VK_CONTROL, VK_SHIFT], 0x1B),
-                Step::Wait(300),
-                Step::Type("x".into()),
-                Step::Type("{".into()),
-            ]
+            vec![Step::Type("oi".into()), Step::Press(vec![], 0x0D), Step::Press(vec![VK_CONTROL, VK_SHIFT], 0x1B), Step::Wait(300), Step::Type("x".into()), Step::Type("{".into()),]
         );
         assert_eq!(steps("{wait 99999}"), vec![Step::Wait(10_000)]);
     }

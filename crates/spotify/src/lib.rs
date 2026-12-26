@@ -98,7 +98,11 @@ pub enum Event {
     Problem(String),
     Playing(Option<Playing>),
     /// A list of the library, and a note when it is empty or still coming.
-    List { tab: Tab, items: Vec<Item>, note: Note },
+    List {
+        tab: Tab,
+        items: Vec<Item>,
+        note: Note,
+    },
     /// The covers of the items of a list, by address, as they arrive.
     Covers(Vec<(String, Vec<u8>)>),
 }

@@ -284,10 +284,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let all = controls(d).unwrap_or_default();
                         // A path, or only the name of the program, as a player tells Windows.
                         let stem = |p: &str| p.rsplit('\\').next().unwrap_or(p).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
-                        let mine: Vec<_> = all
-                            .iter()
-                            .filter(|c| !c.2.is_empty() && exes.iter().any(|e| e.eq_ignore_ascii_case(&c.2) || !e.contains('\\') && e.eq_ignore_ascii_case(&stem(&c.2))))
-                            .collect();
+                        let mine: Vec<_> =
+                            all.iter().filter(|c| !c.2.is_empty() && exes.iter().any(|e| e.eq_ignore_ascii_case(&c.2) || !e.contains('\\') && e.eq_ignore_ascii_case(&stem(&c.2)))).collect();
                         let to = mine.first().map(|c| {
                             let now = c.1.GetMasterVolume().unwrap_or(1.0);
                             (((now * 100.0).round() + *n as f32) / 100.0).clamp(0.0, 1.0)

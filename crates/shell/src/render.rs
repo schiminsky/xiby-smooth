@@ -524,10 +524,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.cfg.macros.list.push(smooth_core::macros::Macro { keys: "Ctrl+Alt+1".into(), text: "Bom dia{enter}".into() });
         st.spotify.state = Some(Sp::Ready);
         let item = |n: &str, s: &str, current: bool| Item { name: n.into(), sub: s.into(), cover: String::new(), current };
-        st.spotify.lists.insert(
-            Tab::Playlists,
-            (vec![item("Liked Songs", "", false), item("Lo-fi para codar", "48", true), item("Rock nacional", "120", false), item("Treino", "35", false)], Note::None),
-        );
+        st.spotify
+            .lists
+            .insert(Tab::Playlists, (vec![item("Liked Songs", "", false), item("Lo-fi para codar", "48", true), item("Rock nacional", "120", false), item("Treino", "35", false)], Note::None));
     }
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
