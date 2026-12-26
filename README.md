@@ -86,8 +86,8 @@ target\release\smooth.exe            para valer
 
 As configurações ficam em `%LOCALAPPDATA%\Smooth`, como no Smooth.
 
-> **Desligue as atualizações** em *Configurações › Sobre*. Elas buscam as versões do Smooth original, que trocariam este
-> fork por ele.
+As atualizações de dentro do programa vêm dos [releases deste fork](https://github.com/schiminsky/xiby-smooth/releases),
+não do Smooth original: uma versão nova do Smooth chega aqui quando eu a junto ao fork.
 
 Algumas partes dependem do meu hardware: as temperaturas do processador precisam de um Intel, as da placa de vídeo e o
 RGB dela, de uma NVIDIA; os periféricos são os que eu tenho. O resto é o Smooth de sempre.
