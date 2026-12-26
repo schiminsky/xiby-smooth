@@ -692,6 +692,25 @@ impl State {
     }
 }
 
+/// Spotify, as the shell knows it.
+#[derive(Default)]
+pub struct Spot {
+    /// `None` before it has said.
+    pub state: Option<smooth_spotify::State>,
+    pub problem: String,
+    pub playing: Option<smooth_spotify::Playing>,
+    pub tab: smooth_spotify::Tab,
+    pub lists: HashMap<smooth_spotify::Tab, (Vec<smooth_spotify::Item>, smooth_spotify::Note)>,
+}
+impl Spot {
+    pub fn ready(&self) -> bool {
+        self.state == Some(smooth_spotify::State::Ready)
+    }
+    pub fn logged_in(&self) -> bool {
+        matches!(self.state, Some(smooth_spotify::State::Ready | smooth_spotify::State::Connecting))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,24 +762,5 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
-    }
-}
-
-/// Spotify, as the shell knows it.
-#[derive(Default)]
-pub struct Spot {
-    /// `None` before it has said.
-    pub state: Option<smooth_spotify::State>,
-    pub problem: String,
-    pub playing: Option<smooth_spotify::Playing>,
-    pub tab: smooth_spotify::Tab,
-    pub lists: HashMap<smooth_spotify::Tab, (Vec<smooth_spotify::Item>, smooth_spotify::Note)>,
-}
-impl Spot {
-    pub fn ready(&self) -> bool {
-        self.state == Some(smooth_spotify::State::Ready)
-    }
-    pub fn logged_in(&self) -> bool {
-        matches!(self.state, Some(smooth_spotify::State::Ready | smooth_spotify::State::Connecting))
     }
 }
