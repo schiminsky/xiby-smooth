@@ -40,6 +40,14 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        if has("strip") {
+            st.cfg.bar.strip = true;
+            st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Github, Island::Disk, Island::Memory, Island::Cpu, Island::Temps, Island::Status];
+            if let Some(l) = val("logo") {
+                st.cfg.bar.logo = l.into();
+            }
+        }
+        let width: f32 = val("width").and_then(|s| s.parse().ok()).unwrap_or(1920.0);
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -68,7 +76,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, width)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -204,6 +212,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "library" => What::Library,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -449,11 +458,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, width: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: width, h: 1080.0 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (width, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
@@ -468,10 +477,15 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
+                if st.cfg.bar.strip {
+                    glass(p, st, layout::strip_back(st, ctx).offset(0.0, h - ctx.h), 0.0);
+                }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    if !(st.cfg.bar.strip && r.h <= views::bar::H + 0.5) {
+                        glass(p, st, r, views::radius(&what, r.h));
+                    }
                     view(p, st, ctx, &what, r);
                 }
             }
@@ -497,6 +511,24 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
+    st.temps = smooth_core::sensors::parse(
+        r#"{"cpu":59,"cpu_max":64,"cpu_w":42,"nucleos":[56,61,55,64,57,60,54,57,58,62,55,56],"cpu_nome":"i5-12400F","gpu":50,"gpu_uso":12,
+            "gpu_w":31,"gpu_limite":130,"gpu_fan":30,"gpu_clock":1215,"mem_clock":7001,"vram_usada":2150,"vram_total":8192,"gpu_nome":"RTX 3050","momento":0}"#,
+    )
+    .map(|t| t.0);
+    {
+        use smooth_core::lighting::{Device, Effect, Setting};
+        use smooth_spotify::{Item, Note, State as Sp, Tab};
+        st.gear = crate::gear::Found { devices: vec![Device::Gpu, Device::Keyboard, Device::Mouse], dpi: Some(800), polling: Some(1000), memory: Some(2), error: String::new() };
+        st.cfg.lighting.set(Setting { device: Device::Keyboard, effect: Effect::Reactive, colour: [0, 120, 255], brightness: 70, speed: 40 });
+        st.cfg.macros.list.push(smooth_core::macros::Macro { keys: "Ctrl+Alt+1".into(), text: "Bom dia{enter}".into() });
+        st.spotify.state = Some(Sp::Ready);
+        let item = |n: &str, s: &str, current: bool| Item { name: n.into(), sub: s.into(), cover: String::new(), current };
+        st.spotify.lists.insert(
+            Tab::Playlists,
+            (vec![item("Liked Songs", "", false), item("Lo-fi para codar", "48", true), item("Rock nacional", "120", false), item("Treino", "35", false)], Note::None),
+        );
+    }
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
         None => None,
@@ -590,6 +622,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        stepped: None,
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };

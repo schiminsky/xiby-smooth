@@ -49,6 +49,8 @@ pub struct Shared {
     widths: RefCell<Widths>,
     /// Texts that did not fit where they were drawn, once somebody asked for them.
     cut: RefCell<Option<std::collections::BTreeSet<String>>>,
+    /// The installed typeface that draws a symbol, by symbol.
+    symbols: RefCell<HashMap<char, Option<String>>>,
 }
 
 /// The size of a line of text, by its text, size and weight.
@@ -66,6 +68,7 @@ impl Shared {
                 tabular,
                 widths: Default::default(),
                 cut: Default::default(),
+                symbols: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 locale: Default::default(),
@@ -91,6 +94,41 @@ impl Shared {
             self.formats.borrow_mut().clear();
             self.widths.borrow_mut().clear();
         }
+    }
+    /// A typeface that has this symbol, the ones named like `hint` first (a Nerd Font, say: any of
+    /// them has the same icons). Looked up once per symbol.
+    pub fn family_with(&self, glyph: char, hint: &str) -> Option<String> {
+        if let Some(f) = self.symbols.borrow().get(&glyph) {
+            return f.clone();
+        }
+        let found = unsafe { self.find_family(glyph, &hint.to_lowercase()) };
+        self.symbols.borrow_mut().insert(glyph, found.clone());
+        found
+    }
+    unsafe fn find_family(&self, glyph: char, hint: &str) -> Option<String> {
+        let mut c = None;
+        self.dwrite.GetSystemFontCollection(&mut c, false).ok()?;
+        let c: IDWriteFontCollection = c?;
+        let mut names = Vec::new();
+        for i in 0..c.GetFontFamilyCount() {
+            let Ok(fam) = c.GetFontFamily(i) else { continue };
+            let Ok(list) = fam.GetFamilyNames() else { continue };
+            let mut buf = [0u16; 128];
+            if list.GetString(0, &mut buf).is_err() {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&buf[..buf.iter().position(|x| *x == 0).unwrap_or(0)]);
+            names.push((name, fam));
+        }
+        // Named like the hint first, the plainest name (Symbols…, then the shortest) first.
+        names.sort_by_key(|(n, _)| {
+            let l = n.to_lowercase();
+            (!l.contains(hint), !l.starts_with("symbols"), l.contains("propo"), n.len())
+        });
+        names.into_iter().find_map(|(name, fam)| {
+            let font = fam.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()?;
+            font.HasCharacter(glyph as u32).ok()?.as_bool().then_some(name)
+        })
     }
     pub fn has_family(&self, name: &str) -> bool {
         unsafe {
@@ -385,6 +423,30 @@ impl<'a> Painter<'a> {
         let Some(b) = self.brush(col) else { return };
         unsafe {
             let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
+            let mut buf = [0u16; 2];
+            let grow = a.inset(-size, -size);
+            self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+    /// A glyph from a font of its own, such as Symbols Nerd Font, centred in `a`. Without that font
+    /// the system icon font draws it, which most likely shows nothing.
+    /// A symbol from whichever installed typeface has it, those named like `hint` first; the
+    /// icon font's own when none has it.
+    pub fn glyph_in(&self, hint: &str, glyph: char, a: Rect, size: f32, col: Color) {
+        let Some(family) = self.gfx.shared.family_with(glyph, hint) else {
+            return self.icon(glyph, a, size, col);
+        };
+        let family = family.as_str();
+        if !self.sees(a) {
+            return;
+        }
+        let Some(b) = self.brush(col) else { return };
+        unsafe {
+            let sh = &self.gfx.shared;
+            let Ok(f) = sh.dwrite.CreateTextFormat(&HSTRING::from(family), None, DWRITE_FONT_WEIGHT(400), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("")) else { return };
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             let mut buf = [0u16; 2];
             let grow = a.inset(-size, -size);
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);

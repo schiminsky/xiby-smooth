@@ -1,0 +1,20 @@
+[package]
+name = "smooth-lighting"
+description = "The lights of the computer's parts, right on the hardware: ENE chips (memory, graphics cards) and Razer devices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+
+[features]
+default = ["devices"]
+# The graphics card and Razer devices. Without it, only the ENE protocol: what the helper needs.
+devices = ["dep:hidapi", "dep:windows-sys", "dep:smooth-core"]
+
+# Only Windows has these buses; elsewhere the crate is the protocol alone, for the tests.
+[target.'cfg(windows)'.dependencies]
+smooth-core = { workspace = true, optional = true }
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"], optional = true }

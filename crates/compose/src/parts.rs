@@ -298,6 +298,14 @@ impl Lens {
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
     }
+    /// Move over to `x` in `time`, so that one thing shrinks while the next one grows.
+    pub fn slide(&self, x: f32, time: Duration) -> Result<()> {
+        let c = self.props.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, x)?;
+        a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+        self.props.StartAnimation(h!("x"), &a)
+    }
     /// 1 while the pointer is over the bar, 0 otherwise.
     pub fn strength(&self, k: f32, time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;

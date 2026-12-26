@@ -45,6 +45,8 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// Spotify's playlists, albums, queue and search.
+    Library,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,11 +86,15 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    /// Lights, the mouse, macros.
+    Gear,
+    Spotify,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Gear, Page::Spotify, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,9 +119,14 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// The mark at the start of the strip.
+    Logo,
     Filter,
     /// The search in what was copied.
     Clips,
+    MacroKeys,
+    MacroText,
+    SpotifySearch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +137,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    LightBrightness(smooth_core::lighting::Device),
+    LightSpeed(smooth_core::lighting::Device),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +165,13 @@ pub enum Claude {
 #[derive(Clone)]
 pub enum Act {
     None,
+    /// Set up the helper that reads the processor, or take it away; asks for an administrator.
+    Hardware(bool),
+    Spotify(smooth_spotify::Cmd),
+    /// Look for the parts with lights again.
+    FindGear,
+    MacroAdd,
+    MacroDelete(usize),
     Open(What),
     Toggle(What),
     Close,
@@ -384,6 +404,13 @@ pub struct State {
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
+    /// From Xiby Shield, while it runs.
+    pub temps: Option<smooth_core::sensors::Temps>,
+    /// How the helper that reads the processor is doing.
+    pub helper: smooth_core::sensors::Helper,
+    /// The parts with lights that were found.
+    pub gear: crate::gear::Found,
+    pub spotify: Spot,
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
@@ -473,6 +500,10 @@ impl State {
             plans: vec![],
             in_use: Default::default(),
             stats: Default::default(),
+            temps: None,
+            helper: Default::default(),
+            gear: Default::default(),
+            spotify: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
@@ -712,5 +743,24 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+}
+
+/// Spotify, as the shell knows it.
+#[derive(Default)]
+pub struct Spot {
+    /// `None` before it has said.
+    pub state: Option<smooth_spotify::State>,
+    pub problem: String,
+    pub playing: Option<smooth_spotify::Playing>,
+    pub tab: smooth_spotify::Tab,
+    pub lists: HashMap<smooth_spotify::Tab, (Vec<smooth_spotify::Item>, smooth_spotify::Note)>,
+}
+impl Spot {
+    pub fn ready(&self) -> bool {
+        self.state == Some(smooth_spotify::State::Ready)
+    }
+    pub fn logged_in(&self) -> bool {
+        matches!(self.state, Some(smooth_spotify::State::Ready | smooth_spotify::State::Connecting))
     }
 }

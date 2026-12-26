@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod clips;
 mod drop;
+mod gear;
 mod guard;
 mod icons;
 mod input;
@@ -74,6 +75,7 @@ fn main() {
             }
         }
         "--install" => end(install::install()),
+        "--hardware" => install::hardware(arg(1) == "install"),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),

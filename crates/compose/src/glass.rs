@@ -194,6 +194,17 @@ impl Glass {
         self.frost.replace(Some(v));
         Ok(())
     }
+    /// Without shadow and rim, for glass that lies edge to edge with its neighbours.
+    pub fn flat(&self, on: bool) -> Result<()> {
+        self.shadow.SetIsVisible(!on)?;
+        self.rim.SetIsVisible(!on)
+    }
+    /// Only the content, with no glass of its own: it lies on glass shared with others.
+    pub fn bare(&self, on: bool) -> Result<()> {
+        self.flat(on)?;
+        self.backdrop.SetIsVisible(!on)?;
+        self.tint.SetIsVisible(!on)
+    }
     /// A formula in which `g` is the shape.
     fn expr(&self, e: &HSTRING) -> Result<ExpressionAnimation> {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(e)?;

@@ -42,6 +42,10 @@ fn tile(k: f32) -> f32 {
 }
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
+/// How much an app of the strip grows under the pointer, and how far that reaches: less than the
+/// space between two apps, so only one grows.
+const STRIP_GROWTH: f32 = 1.12;
+const STRIP_REACH: f32 = 36.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -495,8 +499,12 @@ impl Page {
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
-                        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
+                        // In the strip an app grows from its middle, and its neighbours stay as they are.
+                        let strip = cx.st.cfg.bar.strip;
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: if strip { r.h / 2.0 } else { self.ground(cx, r.h) }, Z: 0.0 })?;
+                        if strip && !cx.motion.reduced {
+                            cx.lens.attach(&holder.cast()?, STRIP_REACH * k, STRIP_GROWTH)?;
+                        } else if cx.st.cfg.bar.magnify && !cx.motion.reduced {
                             cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
                         }
                     }
@@ -789,6 +797,12 @@ pub struct Surface {
     pub rect: Rect,
 }
 
+/// An island of the strip, which lies on the glass of the whole strip and has none of its own. A
+/// pill grown taller by a notification keeps its own glass and round corners.
+fn flat(cx: &Cx, what: &What, r: Rect) -> bool {
+    cx.st.cfg.bar.strip && matches!(what, What::Island(_)) && r.h <= views::bar::H + 0.5
+}
+
 impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
@@ -797,6 +811,7 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        glass.bare(flat(cx, what, r))?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -804,7 +819,8 @@ impl Surface {
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+        let radius = if flat(cx, &self.what, r) { 0.0 } else { views::radius(&self.what, r.h) };
+        Shape { rect: px(r, cx.scale), radius: radius * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
@@ -815,6 +831,7 @@ impl Surface {
             change = views::Change::Page;
         }
         self.what = what.clone();
+        self.glass.bare(flat(cx, what, r))?;
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.

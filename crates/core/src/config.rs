@@ -105,6 +105,8 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// Processor and graphics card, as Xiby Shield reads them.
+    Temps,
 }
 
 impl Island {
@@ -122,6 +124,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Temps,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -142,6 +145,15 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub lighting: crate::lighting::Lighting,
+    pub macros: Macros,
+}
+
+/// Text typed, or keys pressed, when a shortcut is pressed anywhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Macros {
+    pub list: Vec<crate::macros::Macro>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +218,62 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// One flat strip from edge to edge, like the menu bar of a Mac: the order up to the apps
+    /// sits on the left, the rest on the right, and the pill keeps to its place in the row.
+    pub strip: bool,
+    /// What the strip begins with. See [`Logo::parse`].
+    pub logo: String,
+    /// Parts of the clock island that can be switched off; the clock itself always stays.
+    pub status_weather: bool,
+    pub status_quick: bool,
+    pub status_date: bool,
+}
+
+/// The mark at the start of the strip.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Logo {
+    Shield,
+    /// A glyph of the system icon font.
+    Glyph(char),
+    /// A glyph of Symbols Nerd Font, when it is installed.
+    Nerd(char),
+    /// The path of a picture.
+    Picture(String),
+}
+
+impl Logo {
+    /// Empty: a shield. `U+EA18`: a glyph of the system icon font. `nf:U+F0499`: one of Symbols
+    /// Nerd Font. A path that ends in .png, .ico, .jpg, .webp or .bmp: that picture.
+    pub fn parse(s: &str) -> Logo {
+        let s = s.trim();
+        let hex = |c: &str| {
+            let c = c.trim();
+            let h = c.strip_prefix("0x").or_else(|| c.strip_prefix("u+")).or_else(|| c.strip_prefix("\\u")).unwrap_or(c).trim_matches(['{', '}']);
+            (2..=6).contains(&h.len()).then(|| u32::from_str_radix(h, 16).ok().and_then(char::from_u32)).flatten()
+        };
+        let lower = s.to_lowercase();
+        if lower.is_empty() {
+            return Logo::Shield;
+        }
+        if let Some(c) = lower.strip_prefix("nf:").and_then(hex) {
+            return Logo::Nerd(c);
+        }
+        if let Some(c) = lower.strip_prefix("u+").and_then(hex) {
+            return Logo::Glyph(c);
+        }
+        if [".png", ".ico", ".jpg", ".jpeg", ".webp", ".bmp"].iter().any(|e| lower.ends_with(e)) {
+            return Logo::Picture(s.to_string());
+        }
+        // The code as the Nerd Fonts site shows it (`f18bf`), or the icon itself, pasted.
+        if let Some(c) = hex(&lower) {
+            return Logo::Nerd(c);
+        }
+        let mut chars = s.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Logo::Nerd(c),
+            _ => Logo::Shield,
+        }
+    }
 }
 
 impl Bar {
@@ -356,6 +424,11 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            strip: false,
+            logo: String::new(),
+            status_weather: true,
+            status_quick: true,
+            status_date: true,
         }
     }
 }
@@ -435,6 +508,8 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            lighting: section(&t, "lighting"),
+            macros: section(&t, "macros"),
         };
         c.repair();
         c
@@ -557,5 +632,21 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn logos() {
+        assert_eq!(Logo::parse(""), Logo::Shield);
+        assert_eq!(Logo::parse("U+EA18"), Logo::Glyph('\u{EA18}'));
+        assert_eq!(Logo::parse("nf:U+F0499"), Logo::Nerd('\u{F0499}'));
+        assert_eq!(Logo::parse("NF:f0499"), Logo::Nerd('\u{F0499}'));
+        assert_eq!(Logo::parse("C:\\x\\Escudo.PNG"), Logo::Picture("C:\\x\\Escudo.PNG".into()));
+        assert_eq!(Logo::parse("U+ZZ"), Logo::Shield);
+        assert_eq!(Logo::parse("shield"), Logo::Shield);
+        assert_eq!(Logo::parse(" f18bf "), Logo::Nerd('\u{F18BF}'));
+        assert_eq!(Logo::parse("\u{f18bf}"), Logo::Nerd('\u{F18BF}'));
+        assert_eq!(Logo::parse("\u{F18BF}"), Logo::Nerd('\u{F18BF}'));
+        let c = Config::parse("[bar]\nstrip = true\nlogo = \"nf:U+F0499\"\n");
+        assert!(c.bar.strip);
+        assert_eq!(Logo::parse(&c.bar.logo), Logo::Nerd('\u{F0499}'));
     }
 }

@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, Logo};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -63,6 +63,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
         Pill::Toast => 62.0,
+        _ if st.cfg.bar.strip => H,
         _ => PILL_H,
     }
 }
@@ -91,6 +92,11 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Temps => {
+            let t = st.temps.clone().unwrap_or_default();
+            let say = |v: Option<f32>| v.map_or("—".into(), |v| degrees(st, v));
+            format!("CPU {}, GPU {}", say(t.cpu), say(t.gpu))
+        }
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
@@ -140,6 +146,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
+        Island::Temps => w("Temperatures"),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -152,6 +159,27 @@ fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth
 
 pub fn percent(v: f32) -> String {
     smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
+/// A temperature in its colour: `calm` while it is fine, then warning and danger.
+pub fn heat_color(c: &Palette, t: f32, calm: Color) -> Color {
+    if t >= 90.0 {
+        c.bad
+    } else if t >= 80.0 {
+        c.warn
+    } else {
+        calm
+    }
+}
+/// A thermometer drawn in `r`, filled as far as `t` reaches on a scale up to 100°.
+pub fn thermometer(ui: &mut Ui, r: Rect, t: f32) {
+    let c = ui.c;
+    let (cx, bulb) = (r.cx(), r.cy() + 5.0);
+    let stem = rect(cx - 2.0, r.cy() - 9.0, 4.0, 13.0);
+    ui.p.fill(stem, 2.0, c.track);
+    let full = (t / 100.0).clamp(0.0, 1.0) * stem.h;
+    let col = heat_color(&c, t, c.accent);
+    ui.p.fill(rect(stem.x, stem.bottom() - full, stem.w, full), 2.0, col);
+    ui.p.circle(cx, bulb, 3.6, col);
 }
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
@@ -283,7 +311,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
-            if let Some(w) = &st.weather {
+            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.bar.status_weather) {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
@@ -291,29 +319,34 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 });
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0, c.warn);
-                    f.gap(7.0);
-                }
-                if !st.in_use.camera.is_empty() {
-                    f.icon(g::CAMERA, 13.0, c.good);
-                    f.gap(7.0);
-                }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
+            let quick = st.cfg.bar.status_quick;
+            if quick {
+                chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+                    if !st.in_use.microphone.is_empty() {
+                        f.icon(g::MIC, 13.0, c.warn);
+                        f.gap(7.0);
+                    }
+                    if !st.in_use.camera.is_empty() {
+                        f.icon(g::CAMERA, 13.0, c.good);
+                        f.gap(7.0);
+                    }
+                    f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
                     f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-            });
+                    f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                    if let Some(b) = &st.battery {
+                        f.gap(8.0);
+                        f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                        f.gap(3.0);
+                        f.sized(&smooth_core::i18n::percent(b.percent), "100%", 12.5, 400, c.dim);
+                    }
+                });
+            }
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                f.gap(7.0);
+                if st.cfg.bar.status_date {
+                    f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+                    f.gap(7.0);
+                }
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
             });
             f.gap(6.0);
@@ -328,15 +361,33 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             gauge(f, v, g::MEMORY);
             f.gap(8.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.sized(&percent(v), "100%", 13.0, 600, c.text);
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
+        }
+        Island::Temps => {
+            // One small thermometer, then both numbers. Without Xiby Shield running: dashes.
+            let t = st.temps.clone().unwrap_or_default();
+            let hottest = t.cpu.into_iter().chain(t.gpu).fold(0.0, f32::max);
+            f.add(10.0, |ui, r| thermometer(ui, r, hottest));
+            f.gap(8.0);
+            let one = |f: &mut Flow, name: &str, v: Option<f32>| {
+                f.text(name, 12.5, 400, c.dim);
+                f.gap(5.0);
+                let text = v.map_or("—".to_string(), |v| degrees(st, v));
+                f.sized(&text, "188°", 13.0, 600, v.map_or(c.dim, |v| heat_color(&c, v, c.text)));
+            };
+            one(f, "CPU", t.cpu);
+            f.gap(2.0);
+            f.text("·", 13.0, 400, c.faint);
+            f.gap(6.0);
+            one(f, "GPU", t.gpu);
         }
         Island::Cpu => {
             let v = st.stats.cpu;
             f.icon(g::CPU, 15.0, c.dim);
             f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.sized(&percent(v), "100%", 13.0, 600, c.text);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
                 let mut h: Vec<f32> = st.cpu.iter().copied().collect();
@@ -353,14 +404,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
                     gauge(f, v, g::DISK);
                     f.gap(8.0);
-                    f.text(&bytes(d.free), 13.0, 600, c.text);
+                    f.sized(&bytes(d.free), "888,8 GB", 13.0, 600, c.text);
                     f.gap(5.0);
                     f.text(tr("free"), 12.5, 400, c.dim);
                 }
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
                     f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    f.sized(&percent(d.busy), "100%", 13.0, 600, c.text);
                 }
             }
         }
@@ -398,7 +449,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&p.name, 12.5, 400, c.dim);
                     f.gap(5.0);
                 }
-                f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                f.sized(&percent(shown), "100%", 13.0, 600, c.text);
             }
             if !any {
                 f.icon(g::BOLT, 14.0, c.dim);
@@ -552,8 +603,35 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// Where `nf:` logos are looked for first: any Nerd Font has the same icons.
+const NERD: &str = "Nerd Font";
+
+/// The mark the strip begins with. In the strip the pill has no greeting: only the mark, and
+/// what the pill has to say beside it.
+fn logo(f: &mut Flow, st: &State) {
+    let c = f.c;
+    f.gap(14.0);
+    match Logo::parse(&st.cfg.bar.logo) {
+        Logo::Shield => f.icon(g::SHIELD, 16.0, c.accent),
+        Logo::Glyph(ch) => f.icon(ch, 16.0, c.accent),
+        Logo::Nerd(ch) => f.add(18.0, |ui, r| ui.p.glyph_in(NERD, ch, r, 16.0, c.accent)),
+        Logo::Picture(path) => f.add(22.0, |ui, r| match ui.st.icon(&path) {
+            Some(b) => ui.p.image_fit(&b, r.center(20.0, 20.0), 1.0),
+            None => ui.p.icon(g::SHIELD, r, 16.0, c.accent),
+        }),
+    }
+    f.gap(10.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
+    if st.cfg.bar.strip {
+        logo(f, st);
+        if st.pill() == Pill::Idle {
+            f.gap(2.0);
+            return;
+        }
+    }
     match st.pill() {
         Pill::Idle => {
             f.gap(18.0);

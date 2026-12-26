@@ -16,6 +16,8 @@ smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true
 smooth-platform.workspace = true
+smooth-lighting = { workspace = true, features = ["devices"] }
+smooth-spotify.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true

@@ -228,31 +228,35 @@ impl App {
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
-            if let (true, Some((x, _))) = (over_apps, at) {
+            if let (true, Some((x, _))) = (over_apps && !self.st.cfg.bar.strip, at) {
                 self.screens[n].lens_to(x);
             }
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
-        // Another surface than before: that one loses its highlight.
-        if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
-            if let Some(k) = self.index(w) {
-                let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
-                if let Slot::Bar(i) = slot {
-                    self.screens[k].lift(&self.st, i, false, self.motion);
-                }
-                if slot == Slot::Bar(Island::Apps) {
-                    self.screens[k].magnify(None, self.motion);
+        if self.st.cfg.bar.strip {
+            self.point_strip(n, was, hit);
+        } else {
+            // Another surface than before: that one loses its highlight.
+            if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
+                if let Some(k) = self.index(w) {
+                    let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                    if let Slot::Bar(i) = slot {
+                        self.screens[k].lift(&self.st, i, false, self.motion);
+                    }
+                    if slot == Slot::Bar(Island::Apps) {
+                        self.screens[k].magnify(None, self.motion);
+                    }
                 }
             }
-        }
-        if let Some((_, slot, place)) = hit {
-            let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
-            if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
-                self.screens[n].lift(&self.st, i, true, self.motion);
-            }
-            if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
-                self.screens[n].magnify(at.map(|a| a.0), self.motion);
+            if let Some((_, slot, place)) = hit {
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
+                if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
+                    self.screens[n].lift(&self.st, i, true, self.motion);
+                }
+                if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
+                    self.screens[n].magnify(at.map(|a| a.0), self.motion);
+                }
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
@@ -267,6 +271,32 @@ impl App {
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
+    }
+
+    /// In the strip nothing moves or lights up under the pointer: only the app it is on grows a
+    /// little, in its place. Panels keep their highlights.
+    fn point_strip(&mut self, n: usize, was: Option<(isize, Slot, Option<Place>)>, hit: Option<(isize, Slot, Option<Place>)>) {
+        let on_bar = |h: &(isize, Slot, Option<Place>)| matches!(h.1, Slot::Bar(_));
+        if let Some((w, slot, _)) = was.filter(|w| !on_bar(w) && hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
+            if let Some(k) = self.index(w) {
+                let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+            }
+        }
+        if let Some((_, slot, place)) = hit.filter(|h| !on_bar(h)) {
+            let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
+        }
+        let icon = match hit {
+            Some((_, s @ Slot::Bar(Island::Apps), Some(p))) => self.screens[n].spot(s, p).map(|(_, r)| r.cx()),
+            _ => None,
+        };
+        if let Some((w, Slot::Bar(Island::Apps), _)) = was {
+            if let Some(k) = self.index(w).filter(|k| *k != n || icon.is_none()) {
+                self.screens[k].grow(None, self.motion);
+            }
+        }
+        if icon.is_some() {
+            self.screens[n].grow(icon, self.motion);
+        }
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -551,6 +581,18 @@ impl App {
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::LightBrightness(d) | Slide::LightSpeed(d) => {
+                let (d, n, bright) = (*d, (v.clamp(0.0, 1.0) * 100.0).round() as u8, matches!(s, Slide::LightBrightness(_)));
+                self.set(|c| {
+                    let mut x = c.lighting.get(d);
+                    if bright {
+                        x.brightness = n;
+                    } else {
+                        x.speed = n;
+                    }
+                    c.lighting.set(x);
+                })
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -607,6 +649,59 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        // Over an app on the bar: that app's volume, the others' stays.
+        let app = match self.hover {
+            Some((w, s, Some(place))) if w == h && s == slot && matches!(slot, Slot::Bar(_)) => self.screens[n].spot(slot, place).and_then(|(s, r)| match &s.act {
+                Act::App(id) => Some((id.clone(), r)),
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let Some((id, r)) = app {
+            let windows: Vec<isize> = self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default();
+            let mut exes: Vec<String> = self.st.wins.iter().filter(|w| windows.contains(&w.hwnd)).map(|w| w.exe.clone()).collect();
+            exes.sort();
+            exes.dedup();
+            if !exes.is_empty() {
+                self.turned += delta;
+                let steps = self.turned / 60;
+                if steps != 0 {
+                    self.turned -= steps * 60;
+                    let _ = self.to.audio.send(audio::Cmd::SessionStep(exes, steps));
+                    self.wheeled = Some((self.st.app_name(&id), self.screens[n].m.id, r));
+                }
+                return;
+            }
+        }
+        // Over the pill while it shows music: the player's volume, not the computer's.
+        let pill = self.screens[n].surface(slot).filter(|s| s.what == What::Island(Island::Pill)).map(|s| s.rect);
+        if let (Some(r), Some(t), Pill::Media) = (pill, &self.st.track, self.st.pill()) {
+            self.turned += delta;
+            let steps = self.turned / 60;
+            if steps == 0 {
+                return;
+            }
+            self.turned -= steps * 60;
+            let ours = self.st.spotify.playing.as_ref().filter(|p| p.title == t.title);
+            if let Some(p) = ours {
+                // Our own Spotify: its own volume, the one its app shows too.
+                let v = (p.volume as i32 + steps).clamp(0, 100) as u8;
+                self.to.spotify.send(smooth_spotify::Cmd::Volume(v));
+                if let Some(p) = &mut self.st.spotify.playing {
+                    p.volume = v;
+                }
+                let name = "Spotify".to_string();
+                self.shown.tip = Some(Panel { what: What::Tip(format!("{name}  {v}%")), monitor: self.screens[n].m.id, from: r });
+                self.dirty |= topic::VIEW;
+            } else {
+                // Its programs, by the name Windows gives the player.
+                let app = t.app.rsplit('!').next().unwrap_or(&t.app).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+                let name = self.st.app_name(&t.app);
+                let _ = self.to.audio.send(audio::Cmd::SessionStep(vec![app], steps));
+                self.wheeled = Some((if name.is_empty() { t.app.clone() } else { name }, self.screens[n].m.id, r));
+            }
+            return;
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -1002,7 +1097,7 @@ impl App {
                 let over = self.hover;
                 let hit = self.screens[n].hit(&self.st, x, y).map(|(s, p)| (w, s, p));
                 if hit == over {
-                    if let Some((_, slot, place)) = over {
+                    if let Some((_, slot, place)) = over.filter(|o| !(self.st.cfg.bar.strip && matches!(o.1, Slot::Bar(_)))) {
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
                     }
                 } else {

@@ -35,6 +35,11 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Temps(Option<smooth_core::sensors::Temps>, smooth_core::sensors::Helper),
+    Gear(crate::gear::Found),
+    Spotify(smooth_spotify::Event),
+    /// A key of Windows' media controls, for our own player.
+    Smtc(os::smtc::Button),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -199,6 +204,8 @@ pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
+    /// The temperatures too.
+    pub temps: bool,
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
@@ -207,6 +214,8 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        // The last good readings: a file may be caught just while it is being replaced.
+        let (mut gpu, mut mine, mut xiby_last, mut cpu_name) = (os::sensors::Gpu::default(), None, None, None::<String>);
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
@@ -220,9 +229,32 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 }
             };
             link.send(Msg::Stats(now, list));
+            if !ask.temps {
+                continue;
+            }
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let file = std::fs::read_to_string(data_dir().join("hardware.json")).ok();
+            let helper = smooth_core::sensors::helper(file.as_deref(), at);
+            if let Some(r) = file.as_deref().and_then(smooth_core::sensors::parse) {
+                mine = Some(r);
+            }
+            if let Some(r) = xiby() {
+                xiby_last = Some(r);
+            }
+            let mut t = smooth_core::sensors::merge(mine.as_ref(), gpu.read(), xiby_last.as_ref(), at);
+            if let Some(t) = t.as_mut().filter(|t| t.cpu.is_some() && t.cpu_name.is_empty()) {
+                t.cpu_name = cpu_name.get_or_insert_with(os::sensors::cpu_name).clone();
+            }
+            link.send(Msg::Temps(t, helper));
         }
     });
     tx
+}
+
+/// What Xiby Shield last wrote down about the temperatures, if it is running.
+fn xiby() -> Option<(smooth_core::sensors::Temps, u64)> {
+    let file = PathBuf::from(std::env::var_os("APPDATA")?).join("Xiby Shield").join("sensores.json");
+    smooth_core::sensors::parse(&std::fs::read_to_string(file).ok()?)
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);

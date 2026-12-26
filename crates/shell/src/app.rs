@@ -130,6 +130,8 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    pub gear: Sender<crate::gear::Cmd>,
+    pub spotify: smooth_spotify::Spotify,
     pub loader: Loader,
 }
 impl Services {
@@ -202,6 +204,10 @@ pub struct App {
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
+    /// The name of the app whose volume the wheel changed last, and where it is on the bar.
+    pub wheeled: Option<(String, isize, Rect)>,
+    /// Our place in Windows' media controls, for Spotify.
+    pub smtc: Option<smooth_platform::smtc::Smtc>,
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
@@ -272,8 +278,15 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            gear: crate::gear::start(&link, &st.cfg.lighting),
+            spotify: {
+                let l = link.clone();
+                smooth_spotify::start(util::data_dir(), move |e| l.send(Msg::Spotify(e)))
+            },
             loader: Loader::new(&link),
         };
+        crate::gear::macros(&st.cfg.macros.list);
+        let smtc = smooth_platform::smtc::Smtc::new(host, link.post(Msg::Smtc)).ok();
         let mut a = App {
             gfx,
             st,
@@ -311,6 +324,8 @@ impl App {
             reached: vec![],
             revealed: None,
             game: false,
+            smtc,
+            wheeled: None,
             visible: true,
             listening: None,
             used: (String::new(), util::now()),
@@ -343,6 +358,7 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        a.take_from_xiby();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -492,7 +508,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temps);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -573,6 +589,7 @@ impl App {
                         Some(Island::Cpu) => Some(false),
                         _ => None,
                     },
+                    temps: self.st.cfg.bar.order.contains(&Island::Temps) || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Temps)),
                 };
                 let _ = self.to.stats.send(ask);
             }
@@ -945,7 +962,15 @@ impl App {
                     s.levels(&v, Duration::from_millis(60));
                 }
             }
-            Msg::Sound(s) => {
+            Msg::Sound(mut s) => {
+                if let (Some((_, v)), Some((name, monitor, from))) = (s.stepped.take(), self.wheeled.clone()) {
+                    let text = match v {
+                        Some(v) => format!("{name}  {}%", (v * 100.0).round()),
+                        None => format!("{name}: {}", tr("no sound open")),
+                    };
+                    self.shown.tip = Some(Panel { what: What::Tip(text), monitor, from });
+                    self.dirty |= topic::VIEW;
+                }
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
@@ -1015,6 +1040,34 @@ impl App {
                     st.top = t;
                 }
                 self.dirty |= topic::STATS;
+            }
+            Msg::Gear(f) => {
+                if st.gear != f {
+                    st.gear = f;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::Spotify(e) => self.spotify(e),
+            Msg::Smtc(b) => {
+                use smooth_platform::smtc::Button;
+                use smooth_spotify::Cmd;
+                self.to.spotify.send(match b {
+                    Button::Play => Cmd::Play,
+                    Button::Pause => Cmd::Pause,
+                    Button::Next => Cmd::Next,
+                    Button::Prev => Cmd::Prev,
+                    Button::Seek(s) => Cmd::Seek((s * 1000.0) as u32),
+                });
+            }
+            Msg::Temps(t, helper) => {
+                if st.temps != t {
+                    st.temps = t;
+                    self.dirty |= topic::STATS;
+                }
+                if st.helper != helper {
+                    st.helper = helper;
+                    self.dirty |= topic::VIEW;
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1319,7 +1372,10 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        // Game mode: no Windows key at all, in a game too.
+        let no_win = self.st.cfg.lighting.game_mode;
+        keys::NO_WIN.store(no_win, Relaxed);
+        if no_win || win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1705,6 +1761,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Library => self.to.spotify.send(smooth_spotify::Cmd::List(self.st.spotify.tab)),
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -1736,7 +1793,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Logo, &c.bar.logo), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2104,6 +2161,66 @@ impl App {
     // Settings and files.
 
     /// Change the settings and do whatever follows from the change.
+    /// What Spotify says.
+    fn spotify(&mut self, e: smooth_spotify::Event) {
+        use smooth_spotify::Event;
+        let sp = &mut self.st.spotify;
+        match e {
+            Event::State(s) => {
+                if s == smooth_spotify::State::Out {
+                    sp.lists.clear();
+                }
+                sp.state = Some(s);
+                sp.problem.clear();
+            }
+            Event::Problem(p) => sp.problem = p,
+            Event::Playing(p) => {
+                let shown = p.as_ref().map(|p| smooth_platform::smtc::Shown {
+                    title: p.title.clone(),
+                    artist: p.artist.clone(),
+                    cover: p.cover.clone(),
+                    playing: p.playing,
+                    position: p.position_ms as f64 / 1000.0,
+                    duration: p.duration_ms as f64 / 1000.0,
+                });
+                if let Some(s) = &mut self.smtc {
+                    s.show(shown.as_ref());
+                }
+                self.st.spotify.playing = p;
+            }
+            Event::List { tab, items, note } => {
+                sp.lists.insert(tab, (items, note));
+            }
+            Event::Covers(c) => {
+                let mut icons = self.st.icons.borrow_mut();
+                for (url, bytes) in c {
+                    let p = os::image::decode(&bytes, 96).ok().map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                    icons.insert(format!("spotify:{url}"), p);
+                }
+                self.dirty |= topic::ICONS;
+            }
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    /// Xiby Shield's lights and macros, the first time, so that nothing is chosen twice.
+    pub fn take_from_xiby(&mut self) {
+        let Some(dir) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Xiby Shield")) else { return };
+        let c = &self.st.cfg;
+        let lights = c.lighting.parts.is_empty().then(|| std::fs::read_to_string(dir.join("iluminacao.json")).ok()).flatten().and_then(|j| smooth_core::lighting::Lighting::from_xiby(&j));
+        let macros = c.macros.list.is_empty().then(|| std::fs::read_to_string(dir.join("macros.json")).ok()).flatten().map(|j| smooth_core::macros::from_xiby(&j)).filter(|m| !m.is_empty());
+        if lights.is_some() || macros.is_some() {
+            self.set(|c| {
+                if let Some(l) = lights {
+                    c.lighting.parts = l.parts;
+                }
+                if let Some(m) = macros {
+                    c.macros.list = m;
+                }
+            });
+        }
+    }
+
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
@@ -2111,6 +2228,30 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if was.lighting != now.lighting {
+            use crate::gear::Cmd;
+            let (a, b) = (&was.lighting, &now.lighting);
+            let changed = a.changed(b);
+            if changed.iter().any(|s| s.device.memory()) {
+                crate::gear::memory_file(b);
+            }
+            if !changed.is_empty() {
+                let _ = self.to.gear.send(Cmd::Apply(changed, true));
+            }
+            if let (Some(d), true) = (b.dpi, a.dpi != b.dpi) {
+                let _ = self.to.gear.send(Cmd::Dpi(d));
+            }
+            if let (Some(p), true) = (b.polling, a.polling != b.polling) {
+                let _ = self.to.gear.send(Cmd::Polling(p));
+            }
+            if a.game_mode != b.game_mode {
+                let _ = self.to.gear.send(Cmd::GameLight(b.game_mode));
+                self.take_keys();
+            }
+        }
+        if was.macros != now.macros {
+            crate::gear::macros(&now.macros.list);
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);

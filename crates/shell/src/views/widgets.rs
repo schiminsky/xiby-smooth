@@ -32,6 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
+            Island::Temps => (380.0, temps_height(st)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -41,6 +42,107 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+/// Processor and graphics card side by side, the cores as a grid of their heat, and the rest of
+/// what Xiby Shield knows about the graphics card.
+const TEMP_CARD: f32 = 128.0;
+const CORE: f32 = 24.0;
+fn core_grid(n: usize) -> (usize, usize) {
+    let rows = n.div_ceil(8).max(1);
+    (n.div_ceil(rows).max(1), rows)
+}
+fn temps_height(st: &State) -> f32 {
+    let Some(t) = &st.temps else { return PAD * 2.0 + 30.0 + 70.0 };
+    let cores = if t.cores.is_empty() { 0.0 } else { 22.0 + core_grid(t.cores.len()).1 as f32 * (CORE + 4.0) };
+    let gpu = if t.vram.is_some() || t.gpu_clock.is_some() || t.gpu_limit.is_some() { 12.0 + 96.0 } else { 0.0 };
+    PAD * 2.0 + 30.0 + TEMP_CARD + 12.0 + cores + gpu
+}
+/// `1,2` or `1.2`, as the language writes it.
+fn decimal(v: f32) -> String {
+    let s = format!("{v:.1}");
+    if smooth_core::i18n::decimal_comma() {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+fn temps(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    title(ui, &mut a, tr("Temperatures"), "");
+    let Some(t) = st.temps.clone() else {
+        let r = a.cut_top(60.0);
+        ui.card(r);
+        ui.center(tr("Set up the temperatures in Settings › Bar"), r, 12.5, 400, c.dim);
+        return;
+    };
+    let watts = |w: Option<f32>| w.map_or("—".to_string(), |w| format!("{} W", w.round() as i32));
+    let share = |v: Option<f32>| v.map_or("—".to_string(), percent);
+    let hot = |v: Option<f32>| v.map_or("—".to_string(), |v| degrees(st, v));
+    let cols = a.cut_top(TEMP_CARD).columns(2, 10.0);
+    a.cut_top(12.0);
+    let cpu_name = if t.cpu_name.is_empty() { tr("Processor").to_string() } else { t.cpu_name.clone() };
+    let gpu_name = if t.gpu_name.is_empty() { tr("Graphics card").to_string() } else { t.gpu_name.clone() };
+    let sides = [
+        (cpu_name, t.cpu, [(tr("Hottest core"), hot(t.cpu_max)), (tr("In use"), percent(st.stats.cpu)), (tr("Power draw"), watts(t.cpu_watts))]),
+        (gpu_name, t.gpu, [(tr("In use"), share(t.gpu_load)), (tr("Power draw"), watts(t.gpu_watts)), (tr("Fan"), share(t.fan))]),
+    ];
+    for (r, (name, temp, rows)) in cols.into_iter().zip(sides) {
+        ui.card(r);
+        let mut q = r.inset(14.0, 11.0);
+        ui.text(&name, q.cut_top(18.0), 12.0, 400, c.dim);
+        ui.text(&hot(temp), q.cut_top(34.0), 26.0, 600, temp.map_or(c.dim, |v| heat_color(&c, v, c.text)));
+        q.cut_top(4.0);
+        for (label, value) in rows {
+            let mut line = q.cut_top(19.0);
+            let w = ui.p.measure(&value, 12.0, 600) + 6.0;
+            ui.right(&value, line.cut_right(w), 12.0, 600, c.text);
+            ui.text(label, line, 12.0, 400, c.dim);
+        }
+    }
+    if !t.cores.is_empty() {
+        ui.text(tr("Cores"), a.cut_top(22.0), 12.0, 400, c.dim);
+        let (n, rows) = core_grid(t.cores.len());
+        for row in 0..rows {
+            let line = a.cut_top(CORE + 4.0);
+            for (k, cell) in rect(line.x, line.y, line.w, CORE).columns(n, 4.0).into_iter().enumerate() {
+                let Some(v) = t.cores.get(row * n + k).copied() else { break };
+                // Cooler cores are fainter; a hot one takes the colour of a warning.
+                let col = match heat_color(&c, v, c.accent) {
+                    x if x == c.accent => c.accent.alpha(0.14 + 0.62 * ((v - 45.0) / 35.0).clamp(0.0, 1.0)),
+                    x => x.alpha(0.6),
+                };
+                ui.p.fill(cell, 6.0, col);
+                ui.center(&format!("{}", v.round() as i32), cell, 11.0, 600, c.text);
+            }
+        }
+    }
+    if t.vram.is_some() || t.gpu_clock.is_some() || t.gpu_limit.is_some() {
+        a.cut_top(12.0);
+        let r = a.cut_top(96.0);
+        ui.card(r);
+        let mut q = r.inset(14.0, 11.0);
+        let mut line = q.cut_top(19.0);
+        let vram = t.vram.map_or("—".to_string(), |(u, all)| format!("{} / {} GB", decimal(u / 1024.0), (all / 1024.0).round() as i32));
+        ui.right(&vram, line.cut_right(120.0), 12.0, 600, c.text);
+        ui.text(tr("Video memory"), line, 12.0, 400, c.dim);
+        let b = q.cut_top(10.0);
+        let b = rect(b.x, b.y + 1.0, b.w, 6.0);
+        let v = t.vram.map_or(0.0, |(u, all)| u / all);
+        ui.p.fill(b, 3.0, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), b.h), 3.0, load_color(&c, v));
+        q.cut_top(4.0);
+        let clocks = match (t.gpu_clock, t.memory_clock) {
+            (Some(g), Some(m)) => format!("{} · {} GHz", decimal(g / 1000.0), decimal(m / 1000.0)),
+            (Some(g), None) => format!("{} GHz", decimal(g / 1000.0)),
+            _ => "—".to_string(),
+        };
+        for (label, value) in [(tr("GPU and memory clock"), clocks), (tr("Power limit"), watts(t.gpu_limit))] {
+            let mut line = q.cut_top(19.0);
+            ui.right(&value, line.cut_right(120.0), 12.0, 600, c.text);
+            ui.text(label, line, 12.0, 400, c.dim);
+        }
     }
 }
 
@@ -132,6 +234,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
+        Island::Temps => temps(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");

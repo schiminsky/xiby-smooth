@@ -76,6 +76,11 @@ pub fn install() -> Done {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
+        // The helper goes along, when it came with this copy. A running one keeps the old file.
+        let helper = from.with_file_name(HELPER);
+        if helper.is_file() {
+            let _ = std::fs::copy(&helper, home().join(HELPER));
+        }
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
@@ -101,6 +106,40 @@ pub fn install() -> Done {
         Command::new(&to).spawn().map_err(wrong)?;
     }
     Ok(())
+}
+
+/// The helper that reads the processor, and the task that starts it elevated at every sign-in.
+pub const HELPER: &str = "smooth-hardware.exe";
+const HELPER_TASK: &str = "Smooth Hardware";
+
+/// Set up (`true`) or take away the helper. Must itself run as administrator: the settings ask
+/// Windows for that, once, when the button is pressed.
+pub fn hardware(on: bool) {
+    let quote = |s: &str| s.replace('\'', "''");
+    let helper = exe().with_file_name(HELPER);
+    let script = if on {
+        format!(
+            "$me = \"$env:USERDOMAIN\\$env:USERNAME\"; \
+             $a = New-ScheduledTaskAction -Execute '{exe}'; \
+             $t = New-ScheduledTaskTrigger -AtLogOn -User $me; \
+             $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest; \
+             $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0; \
+             Register-ScheduledTask -TaskName '{task}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; \
+             Start-ScheduledTask -TaskName '{task}'",
+            exe = quote(&helper.to_string_lossy()),
+            task = HELPER_TASK
+        )
+    } else {
+        format!(
+            "Stop-ScheduledTask -TaskName '{task}' -ErrorAction SilentlyContinue; \
+             Get-Process smooth-hardware -ErrorAction SilentlyContinue | Stop-Process -Force; \
+             Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue; \
+             Remove-Item -LiteralPath '{file}' -ErrorAction SilentlyContinue",
+            task = HELPER_TASK,
+            file = quote(&util::data_dir().join("hardware.json").to_string_lossy())
+        )
+    };
+    let _ = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW.0).status();
 }
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.

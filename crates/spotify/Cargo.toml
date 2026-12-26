@@ -1,0 +1,24 @@
+[package]
+name = "smooth-spotify"
+description = "Spotify inside Smooth: a Spotify Connect device made with librespot, and the library to play from"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+librespot = { version = "0.8", default-features = false, features = ["rodio-backend", "native-tls"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+oauth2 = { version = "5", default-features = false }
+url = "2"
+protobuf = "3"
+protobuf-json-mapping = "3"
+cpal = "0.16"
+futures-util = "0.3"
+http = "1"

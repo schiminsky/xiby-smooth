@@ -348,6 +348,31 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::Spotify(c) => {
+                if let smooth_spotify::Cmd::List(t) = c {
+                    self.st.spotify.tab = t;
+                    self.dirty |= topic::VIEW;
+                    if t == smooth_spotify::Tab::Search {
+                        self.set_field(Some(Field::SpotifySearch));
+                    }
+                }
+                self.to.spotify.send(c);
+            }
+            Act::FindGear => {
+                let _ = self.to.gear.send(crate::gear::Cmd::Find);
+            }
+            Act::MacroAdd => self.submit(Field::MacroText),
+            Act::MacroDelete(i) => self.set(|c| {
+                if i < c.macros.list.len() {
+                    c.macros.list.remove(i);
+                }
+            }),
+            Act::Hardware(on) => {
+                let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+                util::thread("hardware", move || {
+                    util::run(&exe, if on { "--hardware install" } else { "--hardware remove" }, true);
+                });
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -533,6 +558,24 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::SpotifySearch => self.to.spotify.send(smooth_spotify::Cmd::Search(text)),
+            Field::MacroKeys | Field::MacroText => {
+                let keys = self.st.draft(Field::MacroKeys).trim().to_string();
+                let typed = self.st.draft(Field::MacroText).to_string();
+                if smooth_core::macros::hotkey(&keys).is_none() {
+                    self.say(tr("That shortcut is not valid"), tr("As Ctrl+Alt+1: one or more of Ctrl, Alt, Shift and Win, then a key"));
+                    self.set_field(Some(Field::MacroKeys));
+                } else if !typed.trim().is_empty() {
+                    self.set(|c| c.macros.list.push(smooth_core::macros::Macro { keys, text: typed }));
+                    for f in [Field::MacroKeys, Field::MacroText] {
+                        self.st.drafts.insert(f, TextBox::default());
+                    }
+                    self.set_field(None);
+                    self.dirty |= topic::EDIT;
+                } else {
+                    self.set_field(Some(Field::MacroText));
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -607,7 +650,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Logo | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -617,6 +660,7 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Logo => self.set(|c| c.bar.logo = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

@@ -27,6 +27,32 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
+/// A strip from edge to edge: the items before `middle` from the left edge, the one at `middle`
+/// in the centre of the screen, the rest against the right edge. When a side is too wide the
+/// middle one moves over, and nothing ever overlaps.
+pub fn strip<K: Copy>(items: &[Item<K>], middle: usize, width: f32) -> Vec<Placed<K>> {
+    let middle = middle.min(items.len().saturating_sub(1));
+    let left: f32 = items[..middle].iter().map(|i| i.w).sum();
+    let right: f32 = items.get(middle + 1..).unwrap_or(&[]).iter().map(|i| i.w).sum();
+    let mut out = Vec::with_capacity(items.len());
+    let mut x = 0.0;
+    for i in &items[..middle] {
+        out.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w;
+    }
+    if let Some(m) = items.get(middle) {
+        let centre = ((width - m.w) / 2.0).round();
+        let x = centre.min(width - right - m.w).max(left);
+        out.push(Placed { kind: m.kind, x, w: m.w });
+    }
+    let mut x = (width - right).max(out.last().map_or(0.0, |p| p.x + p.w));
+    for i in items.get(middle + 1..).unwrap_or(&[]) {
+        out.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w;
+    }
+    out
+}
+
 /// One island of a row takes a different width and the others make room for it. `hold` says which
 /// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
@@ -115,6 +141,23 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_middle_of_a_strip_is_the_middle_of_the_screen() {
+        let items = [Item { kind: 'a', w: 40.0 }, Item { kind: 'm', w: 400.0 }, Item { kind: 'c', w: 60.0 }, Item { kind: 'd', w: 80.0 }];
+        let v = strip(&items, 1, 3440.0);
+        assert_eq!(v[0].x, 0.0);
+        assert_eq!(v[1].x + v[1].w / 2.0, 1720.0);
+        assert_eq!(v[3].x + v[3].w, 3440.0);
+        assert_eq!(v[2].x + v[2].w, v[3].x);
+        // A wide right side pushes the middle over, without overlapping.
+        let wide = [Item { kind: 'a', w: 40.0 }, Item { kind: 'm', w: 400.0 }, Item { kind: 'c', w: 700.0 }];
+        let v = strip(&wide, 1, 1366.0);
+        assert!(v[1].x + v[1].w <= v[2].x && v[0].w <= v[1].x);
+        assert_eq!(v[2].x + v[2].w, 1366.0);
+        // Too narrow for all: still in order, never on top of each other.
+        let v = strip(&wide, 1, 800.0);
+        assert!(v.windows(2).all(|p| p[0].x + p[0].w <= p[1].x));
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);

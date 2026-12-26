@@ -6,6 +6,7 @@ use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
+use smooth_core::lighting::{Device, Effect, Setting};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
@@ -28,6 +29,8 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Gear => (g::KEYBOARD, tr("Devices")),
+        Page::Spotify => (g::HEADPHONES, "Spotify"),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -192,6 +195,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Temps => tr("Temperatures"),
     }
 }
 
@@ -228,6 +232,8 @@ fn rows(l: &mut List, p: Page) {
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.button(tr("Icons"), tr("Nerd Fonts icons, with the code to use in the logo of the strip"), tr("Open site"), Act::Url("https://www.nerdfonts.com/cheat-sheet".into()));
+            l.field(tr("Logo of the strip"), tr("Icon code (as f18bf), the icon itself or an image; empty for the shield"), Field::Logo, "f18bf");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
@@ -240,6 +246,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.toggle(tr("One strip from edge to edge"), tr("Like the menu bar of a Mac"), cfg.bar.strip, |c| c.bar.strip ^= true);
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
@@ -264,8 +271,24 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { add_island(c, i) })));
             }
+            l.section(tr("Clock and status"));
+            l.toggle(tr("Weather"), "", cfg.bar.status_weather, |c| c.bar.status_weather ^= true);
+            l.toggle(tr("Wi-Fi and sound"), "", cfg.bar.status_quick, |c| c.bar.status_quick ^= true);
+            l.toggle(tr("Date"), "", cfg.bar.status_date, |c| c.bar.status_date ^= true);
+            l.section(tr("Temperatures"));
+            use smooth_core::sensors::Helper;
+            let (sub, label, act) = match st.helper {
+                Helper::Reading => (tr("Read by a small helper that runs as administrator"), tr("Remove"), Act::Hardware(false)),
+                Helper::Off => (tr("Needs a small helper that runs as administrator"), tr("Install"), Act::Hardware(true)),
+                Helper::Denied => (tr("The helper is not running as administrator"), tr("Install"), Act::Hardware(true)),
+                Helper::NoDriver => (tr("The helper needs the PawnIO driver"), "pawnio.eu", Act::Url("https://pawnio.eu".into())),
+                Helper::Unsupported => (tr("This processor cannot be read yet"), tr("Remove"), Act::Hardware(false)),
+            };
+            l.button(tr("Processor"), sub, label, act);
+            let gpu = st.temps.as_ref().is_some_and(|t| t.gpu.is_some());
+            l.note(if gpu { tr("The graphics card is read through the NVIDIA driver.") } else { tr("Only NVIDIA graphics cards can be read for now.") });
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
@@ -457,6 +480,8 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
+        Page::Gear => gear(l),
+        Page::Spotify => spotify(l),
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
@@ -523,7 +548,164 @@ fn accent(l: &mut List) {
     }
 }
 
+fn device_name(d: Device) -> &'static str {
+    match d {
+        Device::Memory1 => tr("Memory 1"),
+        Device::Memory2 => tr("Memory 2"),
+        Device::Gpu => tr("Graphics card"),
+        Device::Keyboard => tr("Keyboard"),
+        Device::Mouse => tr("Mouse"),
+    }
+}
+fn effect_name(e: Effect) -> &'static str {
+    match e {
+        Effect::Static => tr("Steady"),
+        Effect::Breathing => tr("Breathing"),
+        Effect::Flash => tr("Flashing"),
+        Effect::Cycle => tr("Colour cycle"),
+        Effect::Rainbow => tr("Rainbow"),
+        Effect::Chase => tr("Chase"),
+        Effect::Trail => tr("Trail"),
+        Effect::Sparkle => tr("Sparkle"),
+        Effect::Wave => tr("Wave"),
+        Effect::Reactive => tr("Reactive"),
+        Effect::Starlight => tr("Starlight"),
+        Effect::Off => tr("Off"),
+    }
+}
+
+fn gear(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    let found = &st.gear;
+    l.section(tr("Lights"));
+    let mut any = false;
+    for d in Device::ALL {
+        let here = match d {
+            Device::Memory1 => found.memory.is_some_and(|n| n >= 1),
+            Device::Memory2 => found.memory.is_some_and(|n| n >= 2),
+            _ => found.devices.contains(&d),
+        };
+        if here {
+            any = true;
+            light(l, cfg.lighting.get(d));
+        }
+    }
+    if !any {
+        l.note(tr("No parts with lights were found. Memory and graphics cards with an ENE chip (ASUS Aura) and Razer keyboards and mice are known."));
+    }
+    if found.memory.is_none() {
+        l.note(if st.helper == smooth_core::sensors::Helper::Off {
+            tr("The lights of the memory are set by the helper of the temperatures: set it up in Settings › Bar.")
+        } else {
+            tr("The helper has not looked at the memory yet.")
+        });
+    }
+    if !found.error.is_empty() {
+        l.note(&found.error);
+    }
+    l.button(tr("Look again"), tr("After plugging something in"), tr("Look"), Act::FindGear);
+    if found.devices.contains(&Device::Mouse) {
+        l.section(tr("Mouse"));
+        let dpi = cfg.lighting.dpi.or(found.dpi);
+        let picks: Vec<(String, bool, Change)> = [400u16, 800, 1600, 3200]
+            .into_iter()
+            .map(|v| (v.to_string(), dpi == Some(v), Rc::new(move |c: &mut Config| c.lighting.dpi = Some(v)) as Change))
+            .collect();
+        let items: Vec<Pick> = picks.iter().map(|(s, on, f)| (s.as_str(), *on, f.clone())).collect();
+        l.pick(tr("Sensitivity (DPI)"), &dpi.filter(|d| ![400, 800, 1600, 3200].contains(d)).map(|d| format!("{d} DPI")).unwrap_or_default(), &items);
+        let hz = cfg.lighting.polling.or(found.polling);
+        let picks: Vec<(String, bool, Change)> = [125u16, 500, 1000]
+            .into_iter()
+            .map(|v| (format!("{v} Hz"), hz == Some(v), Rc::new(move |c: &mut Config| c.lighting.polling = Some(v)) as Change))
+            .collect();
+        let items: Vec<Pick> = picks.iter().map(|(s, on, f)| (s.as_str(), *on, f.clone())).collect();
+        l.pick(tr("Polling rate"), tr("How often the mouse reports"), &items);
+    }
+    l.section(tr("Game mode"));
+    let sub = if found.devices.contains(&Device::Keyboard) { tr("The Windows key does nothing, and the keyboard's game light is on") } else { tr("The Windows key does nothing") };
+    l.toggle(tr("Game mode"), sub, cfg.lighting.game_mode, |c| c.lighting.game_mode ^= true);
+    l.section(tr("Macros"));
+    for (i, m) in cfg.macros.list.iter().enumerate() {
+        l.button(&m.keys, &m.text.replace('\n', " "), tr("Remove"), Act::MacroDelete(i));
+    }
+    l.field(tr("Shortcut"), tr("As Ctrl+Alt+1"), Field::MacroKeys, "Ctrl+Alt+1");
+    l.field(tr("Text"), tr("What it types"), Field::MacroText, tr("Hello{enter}"));
+    l.button(tr("New macro"), "", tr("Add"), Act::MacroAdd);
+    l.note(tr("Keys in braces: {enter} {tab} {esc} {backspace} {del} {up} {down} {left} {right} {home} {end} {f1}…{f24}, together as {ctrl+c} or {win+d}, and {wait 300} for a pause in milliseconds."));
+}
+
+fn light(l: &mut List, s: Setting) {
+    let d = s.device;
+    let next = s.next();
+    let label = format!("{}  ›", effect_name(s.effect));
+    l.button(device_name(d), tr("Effect"), &label, Act::Set(Rc::new(move |c| c.lighting.set(next))));
+    if s.has_colour() {
+        colours(l, s);
+    }
+    if d.brightness() && s.effect != Effect::Off {
+        if let Some(q) = l.row(tr("Brightness"), "", 230.0) {
+            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+            l.ui.slider(r, s.brightness as f32 / 100.0, None, tr("Brightness"), Slide::LightBrightness(d));
+        }
+    }
+    if s.has_speed() {
+        if let Some(q) = l.row(tr("Speed"), "", 230.0) {
+            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+            l.ui.slider(r, s.speed as f32 / 100.0, None, tr("Speed"), Slide::LightSpeed(d));
+        }
+    }
+}
+
+fn colours(l: &mut List, s: Setting) {
+    const ALL: [[u8; 3]; 9] = [[255, 0, 0], [255, 96, 0], [255, 200, 0], [0, 255, 0], [0, 255, 200], [0, 120, 255], [140, 0, 255], [255, 0, 160], [255, 255, 255]];
+    let Some(q) = l.row(tr("Colour"), "", 9.0 * 31.0) else { return };
+    let c = l.ui.c;
+    let mut x = q.right();
+    for rgb in ALL.iter().rev() {
+        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 31.0;
+        let col = smooth_core::color::rgb(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]));
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
+        let on = s.colour == *rgb;
+        if on {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        let (rgb, name) = (*rgb, format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
+        l.ui.spot(r, &name, 13.0, Act::Set(Rc::new(move |c| c.lighting.set(Setting { colour: rgb, ..s })))).role = Role::Radio(on);
+    }
+}
+
+fn spotify(l: &mut List) {
+    use smooth_spotify::{Cmd, State as Sp};
+    let st = l.ui.st;
+    let sp = &st.spotify;
+    l.section("Spotify");
+    match sp.state {
+        Some(Sp::Ready | Sp::Connecting) => {
+            let sub = if sp.ready() { tr("Connected") } else { tr("Connecting…") };
+            l.button(tr("Account"), sub, tr("Log out"), Act::Spotify(Cmd::LogOut));
+            l.button(tr("Library"), tr("Playlists, albums and search"), tr("Open"), Act::Open(What::Library));
+        }
+        Some(Sp::LoggingIn) => l.note(tr("Log in in the browser that opened; or open 127.0.0.1:8898")),
+        _ => l.button(tr("Account"), tr("Needs Spotify Premium"), tr("Log in"), Act::Spotify(Cmd::LogIn)),
+    }
+    if !sp.problem.is_empty() {
+        l.note(&sp.problem);
+    }
+    l.note(tr("Smooth shows up in Spotify as a device called Smooth. What it plays is in the pill, and answers the media keys."));
+}
+
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+/// An island switched on goes to the end of the bar; in the strip just before the clock, which
+/// stays at the edge.
+fn add_island(c: &mut Config, i: Island) {
+    match c.bar.order.iter().position(|x| *x == Island::Status).filter(|_| c.bar.strip) {
+        Some(k) => c.bar.order.insert(k, i),
+        None => c.bar.order.push(i),
+    }
 }

@@ -12,3 +12,5 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+# The graphics card's temperatures, through the library that comes with the NVIDIA driver.
+nvml-wrapper = "0.13"
