@@ -1,11 +1,11 @@
 <p align="center"><img src="docs/images/xiby/faixa.png" width="100%" alt="A faixa do Xiby Smooth no topo de um monitor ultrawide: escudo e música à esquerda, apps no centro, memória, processador, temperaturas, clima e relógio à direita"></p>
 <h1 align="center">Xiby Smooth</h1>
-<p align="center">O fork de uso pessoal do <a href="https://github.com/fursonek/smooth">Smooth</a>, com algumas mudanças para o meu uso.</p>
+<p align="center">A minha versão do <a href="https://github.com/fursonek/smooth">Smooth</a>, do <a href="https://github.com/fursonek">fursonek</a>, com algumas mudanças para o meu uso.</p>
 
 O [Smooth](https://github.com/fursonek/smooth), do [fursonek](https://github.com/fursonek), substitui a barra de tarefas,
 o menu Iniciar, o Alt+Tab e as configurações rápidas do Windows 11. É um programa só, nativo, escrito em Rust.
 
-Este fork é o que eu uso no dia a dia: o Smooth com uma faixa no topo da tela, pensada para um monitor ultrawide, e com o que
+Esta é a versão que eu uso no dia a dia: o Smooth com uma faixa no topo da tela, pensada para um monitor ultrawide, e com o que
 eu usava no [Xiby Shield](https://github.com/schiminsky/xiby-shield), meu painel antigo: temperaturas, RGB dos periféricos,
 macros e Spotify. As mudanças foram feitas para o meu computador e para o meu jeito de usar.
 **Se alguém quiser usar, fique à vontade.**
@@ -86,8 +86,8 @@ target\release\smooth.exe            para valer
 
 As configurações ficam em `%LOCALAPPDATA%\Smooth`, como no Smooth.
 
-As atualizações de dentro do programa vêm dos [releases deste fork](https://github.com/schiminsky/xiby-smooth/releases),
-não do Smooth original: uma versão nova do Smooth chega aqui quando eu a junto ao fork.
+As atualizações de dentro do programa vêm dos [releases deste repositório](https://github.com/schiminsky/xiby-smooth/releases),
+não do Smooth original: uma versão nova do Smooth chega aqui quando eu a trago para cá.
 
 Algumas partes dependem do meu hardware: as temperaturas do processador precisam de um Intel, as da placa de vídeo e o
 RGB dela, de uma NVIDIA; os periféricos são os que eu tenho. O resto é o Smooth de sempre.
@@ -98,9 +98,10 @@ Como o Smooth, o programa é software livre sob a [GNU GPL, versão 3](LICENSE);
 usados em qualquer coisa, sob MIT ou Apache 2.0.
 
 - As partes que vieram do [Xiby Shield](https://github.com/schiminsky/xiby-shield) (temperaturas, RGB, macros, Spotify) são do
-  mesmo autor, originalmente sob MIT, e fazem parte deste fork sob a GPL 3.
+  mesmo autor e, como ele, estão sob a GPL 3.
 - Os módulos do PawnIO em [`crates/hardware/modules`](crates/hardware/modules) são do projeto PawnIO, sob a LGPL 2.1.
 - O librespot é MIT. Os dados do clima são do [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
-O Smooth é do [fursonek](https://github.com/fursonek); este fork não tem ligação com ele. Não é afiliado à Microsoft,
+O Smooth foi criado pelo [fursonek](https://github.com/fursonek), e o original está em
+[fursonek/smooth](https://github.com/fursonek/smooth). Esta versão não tem ligação oficial com ele. Não é afiliado à Microsoft,
 à Spotify, à Razer, à NVIDIA nem à ASUS.
