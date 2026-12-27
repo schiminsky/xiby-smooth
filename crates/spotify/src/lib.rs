@@ -12,9 +12,28 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
-pub use engine::{start, Spotify};
+mod listens;
+#[cfg(windows)]
+pub use engine::{start, web_link, Spotify};
 
+/// The name the device has in Spotify, when the computer's own cannot be read.
 pub const DEVICE: &str = "Smooth";
+
+/// The device is called like the computer, as the Spotify app calls itself, with the case it was
+/// given ("Schiminsky", not the "SCHIMINSKY" of `COMPUTERNAME`).
+#[cfg(windows)]
+pub fn device_name() -> String {
+    use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) }.is_ok();
+    let name = String::from_utf16_lossy(&buf[..len.min(buf.len() as u32) as usize]);
+    if ok && !name.trim().is_empty() {
+        name.trim().to_string()
+    } else {
+        DEVICE.to_string()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -38,6 +57,18 @@ pub enum Cmd {
     /// Play an item of a list.
     Pick(Tab, usize),
     Search(String),
+    /// Show a playlist, an album or an artist as a page (empty: the liked songs).
+    Open(String),
+    /// Play a song in its playlist or album, from it on; or the whole of it (`track` empty).
+    PlayIn {
+        context: String,
+        track: String,
+        shuffle: bool,
+    },
+    /// Put a song at the end of the queue.
+    Queue(String),
+    /// Play songs like this one (a song or an artist).
+    Radio(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -79,6 +110,41 @@ pub struct Item {
     pub cover: String,
     /// What plays now.
     pub current: bool,
+    /// Its address: spotify:track:…, spotify:album:…; empty for the liked songs.
+    pub uri: String,
+    /// A song's first artist and its album, to go to them.
+    pub artist: String,
+    pub album: String,
+    /// A song's length.
+    pub ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Playlist,
+    Album,
+    Artist,
+}
+
+/// A playlist, an album or an artist, opened.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub kind: Kind,
+    pub uri: String,
+    pub name: String,
+    /// An album's artist, to go to.
+    pub by: String,
+    pub by_uri: String,
+    pub year: i32,
+    /// A larger picture: the cover, or the artist's photo.
+    pub cover: String,
+    /// The songs; an artist's most played.
+    pub songs: Vec<Item>,
+    /// An artist's albums, or more of an album's artist.
+    pub albums: Vec<Item>,
+    pub singles: Vec<Item>,
+    pub note: Note,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,10 +171,13 @@ pub enum Event {
     },
     /// The covers of the items of a list, by address, as they arrive.
     Covers(Vec<(String, Vec<u8>)>),
+    /// A page, at first empty and loading, then full.
+    Page(Page),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Note {
+    #[default]
     None,
     Loading,
     Empty,

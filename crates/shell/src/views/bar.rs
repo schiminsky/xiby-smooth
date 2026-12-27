@@ -71,7 +71,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
-        let a = ui.p.area();
+        let mut a = ui.p.area();
+        // The mark and the headphones at the start of the strip are buttons of their own: the
+        // pill's own button begins after them, so pressing it does not press them too.
+        if i == Island::Pill && st.cfg.bar.strip {
+            a.cut_left(logo_width(st));
+        }
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
@@ -112,6 +117,76 @@ fn detail(st: &State, i: Island) -> String {
     }
 }
 
+/// Where a click on a notification leads.
+pub fn toast_act(t: &Toast) -> Act {
+    match &t.to {
+        To::Sender => Act::NoteOpen(t.note.id),
+        To::Thread(id) => Act::Agent(id.clone()),
+        To::Update => Act::Open(What::Update),
+    }
+}
+
+/// Who a notification is from: its sender's face or app, a colour it names, or our mark.
+pub fn note_icon(ui: &mut Ui, n: &smooth_platform::notify::Note, r: Rect) {
+    match smooth_core::color::Color::parse(&n.body) {
+        _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r),
+        Some(picked) => ui.p.fill(r.inset(2.0, 2.0), 8.0, picked),
+        None if n.app == smooth_core::APP => super::welcome::mark(ui, r.inset(3.0, 3.0)),
+        None => ui.p.icon(g::BELL, r, r.h * 0.55, ui.c.dim),
+    }
+}
+
+/// With the strip, a notification after what the pill shows: short, in one line, gone by itself.
+fn aside(f: &mut Flow, st: &State, x: Pill) {
+    let c = f.c;
+    match x {
+        Pill::Toast => {
+            let Some(t) = &st.toast else { return };
+            let n = &t.note;
+            let title = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
+            let body = n.body.replace('\n', " ");
+            let line = if body.is_empty() { title } else { format!("{title}: {body}") };
+            let w = f.sh.measure(&line, 12.5, 500, None).0.ceil().clamp(60.0, 260.0);
+            f.add(6.0 + 24.0 + 8.0 + w + 6.0 + 24.0 + 6.0, |ui, r| {
+                let pill = r.center(r.w, 30.0);
+                ui.p.fill(pill, 15.0, c.accent.alpha(0.16));
+                ui.spot(pill, &line, 15.0, toast_act(t));
+                let mut q = pill;
+                q.cut_left(6.0);
+                note_icon(ui, n, q.cut_left(24.0).center(22.0, 22.0));
+                q.cut_left(8.0);
+                ui.text(&line, q.cut_left(w), 12.5, 500, c.text);
+                q.cut_left(6.0);
+                ui.icon_button(q.cut_left(24.0).center(22.0, 22.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+            });
+            f.gap(10.0);
+        }
+        Pill::Shot => {
+            let Some((shot, item)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?))) else { return };
+            let tw = item.picture.map_or(32.0, |p| (24.0 * p.w as f32 / p.h.max(1) as f32).clamp(24.0, 48.0)).round();
+            let label = tr("Screenshot");
+            let w = f.sh.measure(label, 12.5, 500, None).0.ceil();
+            f.add(4.0 + tw + 8.0 + w + 12.0, |ui, r| {
+                let pill = r.center(r.w, 30.0);
+                ui.p.fill(pill, 15.0, c.accent.alpha(0.16));
+                let s = ui.spot(pill, label, 15.0, Act::Open(What::Shot));
+                s.take = Some(shot.id);
+                let mut q = pill;
+                q.cut_left(4.0);
+                let pic = q.cut_left(tw).center(tw, 24.0);
+                match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
+                    Some(b) if !shot.away => ui.p.image(&b, pic, 6.0, 1.0),
+                    _ => ui.p.fill(pic, 6.0, c.track),
+                }
+                q.cut_left(8.0);
+                ui.text(label, q, 12.5, 500, c.text);
+            });
+            f.gap(10.0);
+        }
+        _ => {}
+    }
+}
+
 /// Islands that are one big button: what they are called and what they open.
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
@@ -119,14 +194,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Pill => Some(match st.pill() {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
-                (
-                    format!("{}: {}. {}", t.note.app, t.note.title, t.note.body),
-                    match &t.to {
-                        To::Sender => Act::NoteOpen(t.note.id),
-                        To::Thread(id) => Act::Agent(id.clone()),
-                        To::Update => Act::Open(What::Update),
-                    },
-                )
+                (format!("{}: {}. {}", t.note.app, t.note.title, t.note.body), toast_act(t))
             }
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
@@ -134,7 +202,11 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
-            Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Media => {
+                let t = st.track.as_ref()?;
+                let open = if st.ours(&t.title) { What::Library } else { What::Player(false) };
+                (format!("{} – {}", t.title, t.artist), Act::Toggle(open))
+            }
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
@@ -608,22 +680,61 @@ const NERD: &str = "Nerd Font";
 
 /// The mark the strip begins with. In the strip the pill has no greeting: only the mark, and
 /// what the pill has to say beside it.
+/// How wide `logo` draws: the mark, and the headphones while logged in to Spotify.
+fn logo_width(st: &State) -> f32 {
+    8.0 + 30.0 + if headphones(st) { 30.0 } else { 0.0 } + 4.0
+}
+/// The headphones are there while logged in, until Smooth's Spotify plays: then its player takes
+/// their place.
+fn headphones(st: &State) -> bool {
+    let playing = st.pill() == Pill::Media && st.track.as_ref().is_some_and(|t| st.ours(&t.title) || t.beside.as_ref().is_some_and(|b| st.ours(&b.title)));
+    st.spotify.ready() && !playing
+}
 fn logo(f: &mut Flow, st: &State) {
     let c = f.c;
-    f.gap(14.0);
+    f.gap(8.0);
+    // The mark opens Home, whatever the pill shows beside it; it has a button of its own.
+    let home = |ui: &mut Ui, r: Rect| {
+        ui.spot(r.center(r.w, 28.0), tr("Home"), 14.0, Act::Toggle(What::Home));
+    };
     match Logo::parse(&st.cfg.bar.logo) {
-        Logo::Shield => f.icon(g::SHIELD, 16.0, c.accent),
-        Logo::Glyph(ch) => f.icon(ch, 16.0, c.accent),
-        Logo::Nerd(ch) => f.add(18.0, |ui, r| ui.p.glyph_in(NERD, ch, r, 16.0, c.accent)),
-        Logo::Picture(path) => f.add(22.0, |ui, r| match ui.st.icon(&path) {
-            Some(b) => ui.p.image_fit(&b, r.center(20.0, 20.0), 1.0),
-            None => ui.p.icon(g::SHIELD, r, 16.0, c.accent),
+        Logo::Shield => f.add(30.0, |ui, r| {
+            home(ui, r);
+            ui.p.icon(g::SHIELD, r, 16.0, c.accent)
+        }),
+        Logo::Glyph(ch) => f.add(30.0, |ui, r| {
+            home(ui, r);
+            ui.p.icon(ch, r, 16.0, c.accent)
+        }),
+        Logo::Nerd(ch) => f.add(30.0, |ui, r| {
+            home(ui, r);
+            ui.p.glyph_in(NERD, ch, r, 16.0, c.accent)
+        }),
+        Logo::Picture(path) => f.add(30.0, |ui, r| {
+            home(ui, r);
+            match ui.st.icon(&path) {
+                Some(b) => ui.p.image_fit(&b, r.center(20.0, 20.0), 1.0),
+                None => ui.p.icon(g::SHIELD, r, 16.0, c.accent),
+            }
         }),
     }
-    f.gap(10.0);
+    // Spotify's library, next to it, while logged in.
+    if headphones(st) {
+        f.add(30.0, |ui, r| {
+            ui.spot(r.center(r.w, 28.0), tr("Spotify library"), 14.0, Act::Toggle(What::Library));
+            ui.p.icon(g::HEADPHONES, r, 15.0, c.dim)
+        });
+    }
+    f.gap(4.0);
 }
 
 fn pill(f: &mut Flow, st: &State) {
+    shown(f, st);
+    if let Some(x) = st.aside() {
+        aside(f, st, x);
+    }
+}
+fn shown(f: &mut Flow, st: &State) {
     let c = f.c;
     if st.cfg.bar.strip {
         logo(f, st);
@@ -668,60 +779,74 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
-                }
-            });
-            f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
-            f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
-                    ui.out.marquee = Some((title, t.title.clone(), style));
-                } else {
-                    ui.p.text(&t.title, title, style);
-                }
-                if let Some(a) = artist {
-                    ui.text(&t.artist, a, 11.5, 400, c.dim);
-                }
-            });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
-            // A second player playing too: small, with its cover, beside the first.
-            if let Some(b) = &t.beside {
-                // The second player gets a pill of its own, drawn like the first.
-                let colour = st.beside_cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent);
-                let w = f.sh.measure(&b.title, 13.0, 600, None).0.max(f.sh.measure(&b.artist, 11.5, 400, None).0).ceil().clamp(60.0, 180.0) + 2.0;
-                let whole = 6.0 + 30.0 + 10.0 + w + 14.0 + 26.0 + 12.0;
-                f.add(whole, |ui, r| {
-                    let pill = r.center(r.w, (r.h - 6.0).min(40.0));
-                    let mut q = pill;
-                    q.cut_left(6.0);
-                    let pic = q.cut_left(30.0).center(30.0, 30.0);
-                    match &st.beside_cover {
-                        Some(k) => ui.p.image(&k.1, pic, 9.0, 1.0),
-                        None => ui.picture(&IconRef::App(b.app.clone()), pic),
+            let first = |f: &mut Flow| {
+                f.gap(8.0);
+                f.add(30.0, |ui, r| {
+                    let r = r.center(30.0, 30.0);
+                    match &st.cover {
+                        Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
+                        None => ui.picture(&IconRef::App(t.app.clone()), r),
                     }
-                    q.cut_left(10.0);
-                    let text = q.cut_left(w);
-                    let (title, artist) = if b.artist.is_empty() { (rect(text.x, r.y, text.w, r.h), None) } else { (rect(text.x, 6.0, text.w, 18.0), Some(rect(text.x, 23.0, text.w, 16.0))) };
-                    ui.text(&b.title, title, 13.0, 600, c.text);
-                    if let Some(a) = artist {
-                        ui.text(&b.artist, a, 11.5, 400, c.dim);
-                    }
-                    q.cut_left(14.0);
-                    ui.out.wave2 = Some((q.cut_left(26.0).center(26.0, 20.0), colour));
-                    ui.spot(pill, &b.title, pill.h / 2.0, Act::Beside);
                 });
-                f.gap(12.0);
+                f.gap(10.0);
+                let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+                let shown = w.clamp(60.0, 210.0);
+                f.add(shown, |ui, r| {
+                    let full = ui.p.measure(&t.title, 13.0, 600);
+                    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                    let style = Ui::style(13.0, 600, c.text, Align::Left);
+                    if full > r.w && st.cfg.look.marquee && st.look.animations {
+                        ui.out.marquee = Some((title, t.title.clone(), style));
+                    } else {
+                        ui.p.text(&t.title, title, style);
+                    }
+                    if let Some(a) = artist {
+                        ui.text(&t.artist, a, 11.5, 400, c.dim);
+                    }
+                });
+                f.gap(14.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.gap(16.0);
+            };
+            // A second player playing too: a pill of its own, drawn like the first.
+            let second = |f: &mut Flow| {
+                if let Some(b) = &t.beside {
+                    // The second player gets a pill of its own, drawn like the first.
+                    let colour = st.beside_cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent);
+                    let w = f.sh.measure(&b.title, 13.0, 600, None).0.max(f.sh.measure(&b.artist, 11.5, 400, None).0).ceil().clamp(60.0, 180.0) + 2.0;
+                    let whole = 6.0 + 30.0 + 10.0 + w + 14.0 + 26.0 + 12.0;
+                    f.add(whole, |ui, r| {
+                        let pill = r.center(r.w, (r.h - 6.0).min(40.0));
+                        let mut q = pill;
+                        q.cut_left(6.0);
+                        let pic = q.cut_left(30.0).center(30.0, 30.0);
+                        match &st.beside_cover {
+                            Some(k) => ui.p.image(&k.1, pic, 9.0, 1.0),
+                            None => ui.picture(&IconRef::App(b.app.clone()), pic),
+                        }
+                        q.cut_left(10.0);
+                        let text = q.cut_left(w);
+                        let (title, artist) = if b.artist.is_empty() { (rect(text.x, r.y, text.w, r.h), None) } else { (rect(text.x, 6.0, text.w, 18.0), Some(rect(text.x, 23.0, text.w, 16.0))) };
+                        ui.text(&b.title, title, 13.0, 600, c.text);
+                        if let Some(a) = artist {
+                            ui.text(&b.artist, a, 11.5, 400, c.dim);
+                        }
+                        q.cut_left(14.0);
+                        ui.out.wave2 = Some((q.cut_left(26.0).center(26.0, 20.0), colour));
+                        ui.spot(pill, &b.title, pill.h / 2.0, Act::Beside);
+                    });
+                    f.gap(12.0);
+                }
+            };
+            // Smooth's Spotify comes first, where the headphones were.
+            let spotify_second = t.beside.as_ref().is_some_and(|b| st.ours(&b.title)) && !st.ours(&t.title);
+            if spotify_second {
+                f.gap(4.0);
+                second(f);
+                first(f);
+            } else {
+                first(f);
+                second(f);
             }
         }
         Pill::Timer => {

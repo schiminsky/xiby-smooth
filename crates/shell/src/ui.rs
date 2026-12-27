@@ -23,6 +23,11 @@ pub mod g {
     pub const RESTART: char = '\u{E777}';
     pub const SIGN_OUT: char = '\u{F3B1}';
     pub const PLAY: char = '\u{F5B0}';
+    pub const SHUFFLE: char = '\u{E8B1}';
+    pub const REPEAT: char = '\u{E8EE}';
+    pub const ALBUM: char = '\u{E93C}';
+    pub const RADIO: char = '\u{E93E}';
+    pub const QUEUE: char = '\u{E8FD}';
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';

@@ -349,8 +349,12 @@ impl App {
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
             Act::Spotify(c) => {
+                if let smooth_spotify::Cmd::Open(_) | smooth_spotify::Cmd::PlayIn { .. } | smooth_spotify::Cmd::Queue(_) | smooth_spotify::Cmd::Radio(_) = c {
+                    self.close_menu();
+                }
                 if let smooth_spotify::Cmd::List(t) = c {
                     self.st.spotify.tab = t;
+                    self.st.spotify.pages.clear();
                     self.dirty |= topic::VIEW;
                     if t == smooth_spotify::Tab::Search {
                         self.set_field(Some(Field::SpotifySearch));
@@ -362,7 +366,14 @@ impl App {
                 let _ = self.to.gear.send(crate::gear::Cmd::Find);
             }
             Act::MacroAdd => self.submit(Field::MacroText),
-            Act::Beside => self.act(Act::Toggle(What::Home), at),
+            Act::SpotifyBack => {
+                self.st.spotify.pages.pop();
+                self.dirty |= topic::VIEW;
+            }
+            Act::Beside => {
+                let ours = self.st.track.as_ref().and_then(|t| t.beside.as_ref()).is_some_and(|b| self.st.ours(&b.title));
+                self.act(Act::Toggle(if ours { What::Library } else { What::Player(true) }), at)
+            }
             Act::MacroDelete(i) => self.set(|c| {
                 if i < c.macros.list.len() {
                     c.macros.list.remove(i);

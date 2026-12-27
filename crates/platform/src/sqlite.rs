@@ -14,8 +14,11 @@ extern "system" {
     fn sqlite3_column_blob(st: *mut c_void, i: c_int) -> *const c_void;
     fn sqlite3_column_bytes(st: *mut c_void, i: c_int) -> c_int;
     fn sqlite3_finalize(st: *mut c_void) -> c_int;
+    fn sqlite3_exec(db: *mut c_void, sql: *const c_char, cb: *const c_void, arg: *mut c_void, err: *mut *mut c_char) -> c_int;
+    fn sqlite3_changes(db: *mut c_void) -> c_int;
 }
 const READONLY: c_int = 1;
+const READWRITE: c_int = 2;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 
@@ -29,6 +32,17 @@ impl Db {
         let mut db = Db(null_mut());
         let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
         ok.then_some(db)
+    }
+    /// For writing: only into a database nobody else has open (its program stopped).
+    pub fn open_rw(path: &Path) -> Option<Db> {
+        let path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        let mut db = Db(null_mut());
+        let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READWRITE, null()) } == 0;
+        ok.then_some(db)
+    }
+    /// Runs a statement that changes something; how many rows it changed.
+    pub fn exec(&self, sql: &CStr) -> Option<usize> {
+        unsafe { (sqlite3_exec(self.0, sql.as_ptr(), null(), null_mut(), null_mut()) == 0).then(|| sqlite3_changes(self.0) as usize) }
     }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the
     /// question makes no sense there, for example after an update of that program.

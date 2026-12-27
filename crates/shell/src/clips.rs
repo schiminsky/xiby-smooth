@@ -318,6 +318,7 @@ impl App {
         self.st.shot = Some(Shot { id, until, away });
         self.flight = away.then(|| Flight { picture: b, at: self.pointer(), width: 230.0, fresh: true });
         self.dirty |= topic::PILL | topic::NOTES;
+        self.show_alert();
     }
     /// The pill knows where the picture goes, so off it flies.
     pub fn take_off(&mut self) {

@@ -41,12 +41,6 @@ fn agenda_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
-    }
-    if h.media && st.track.as_ref().is_some_and(|t| t.beside.is_some()) {
-        y += 116.0 + 10.0;
-    }
     if h.timer {
         y += 52.0 + 10.0;
     }
@@ -67,9 +61,6 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    if st.spotify.ready() {
-        super::library::button(ui, head.cut_right(36.0).center(34.0, 34.0));
-    }
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -84,14 +75,6 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
-        a.cut_top(10.0);
-    }
-    if h.media && st.track.as_ref().is_some_and(|t| t.beside.is_some()) {
-        beside(ui, a.cut_top(116.0));
-        a.cut_top(10.0);
-    }
     if h.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
@@ -138,7 +121,7 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn player_target(st: &State, source: &str) -> Option<Act> {
+pub(super) fn player_target(st: &State, source: &str) -> Option<Act> {
     if source.is_empty() {
         return None;
     }
@@ -153,7 +136,7 @@ fn player_target(st: &State, source: &str) -> Option<Act> {
 
 /// The other player that plays too: a smaller row, with its volume at hand.
 /// The second player gets a card like the first, with its own keys.
-fn beside(ui: &mut Ui, r: Rect) {
+pub(super) fn beside(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(b) = st.track.as_ref().and_then(|t| t.beside.as_ref()) else { return };
     let tint = st.beside_cover.as_ref().and_then(|k| k.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent);
@@ -196,7 +179,7 @@ fn beside(ui: &mut Ui, r: Rect) {
     transport_keys(ui, keys, b.playing, b.can_prev.then_some(Cmd::Preview(b.key, Button::Previous)), Some(toggle), b.can_next.then_some(Cmd::Preview(b.key, Button::Next)));
 }
 
-fn media(ui: &mut Ui, r: Rect) {
+pub(super) fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);

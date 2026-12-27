@@ -41,7 +41,7 @@ pub enum Cmd {
 }
 
 /// The list that Windows itself keeps.
-fn database() -> Option<PathBuf> {
+pub(crate) fn database() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
 }
 type Stamp = (u64, SystemTime);

@@ -212,7 +212,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
-        "library" => What::Library,
+        "library" | "library-playlist" | "library-artist" | "library-album" => {
+            st.spotify.pages = library_page(name);
+            What::Library
+        }
+        "player" => What::Player(false),
+        "player2" => What::Player(true),
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -523,10 +528,48 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.cfg.lighting.set(Setting { device: Device::Keyboard, effect: Effect::Reactive, colour: [0, 120, 255], brightness: 70, speed: 40 });
         st.cfg.macros.list.push(smooth_core::macros::Macro { keys: "Ctrl+Alt+1".into(), text: "Bom dia{enter}".into() });
         st.spotify.state = Some(Sp::Ready);
-        let item = |n: &str, s: &str, current: bool| Item { name: n.into(), sub: s.into(), cover: String::new(), current };
-        st.spotify
-            .lists
-            .insert(Tab::Playlists, (vec![item("Liked Songs", "", false), item("Lo-fi para codar", "48", true), item("Rock nacional", "120", false), item("Treino", "35", false)], Note::None));
+        let item = |n: &str, s: &str, current: bool| Item { name: n.into(), sub: s.into(), current, uri: format!("spotify:playlist:{n}"), ..Default::default() };
+        st.spotify.lists.insert(
+            Tab::Playlists,
+            (
+                vec![
+                    item("Liked Songs", "812", false),
+                    item("Lo-fi para codar", "48", true),
+                    item("Rock nacional", "120", false),
+                    item("Treino", "35", false),
+                    item("Synthwave", "58", false),
+                    item("Daily Mix 1", "50", false),
+                ],
+                Note::None,
+            ),
+        );
+        let song = |n: &str, by: &str, ms: u32, current: bool| Item {
+            name: n.into(),
+            sub: by.into(),
+            ms,
+            current,
+            uri: format!("spotify:track:{n}"),
+            artist: "spotify:artist:x".into(),
+            album: "spotify:album:x".into(),
+            ..Default::default()
+        };
+        let queue = vec![
+            song("Symbiotic Nature", "PHASERA", 200_000, true),
+            song("Creation", "PHASERA", 214_000, false),
+            song("Night Drive", "Timecop1983", 245_000, false),
+            song("Emerald Paradise", "PHASERA", 190_000, false),
+        ];
+        st.spotify.lists.insert(Tab::Queue, (queue, Note::None));
+        st.spotify.playing = Some(smooth_spotify::Playing {
+            title: "Symbiotic Nature".into(),
+            artist: "PHASERA".into(),
+            playing: true,
+            position_ms: 111_000,
+            duration_ms: 200_000,
+            volume: 70,
+            shuffle: true,
+            ..Default::default()
+        });
     }
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
@@ -721,4 +764,49 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+/// A page of the Spotify library, for the pictures of it.
+fn library_page(name: &str) -> Vec<smooth_spotify::Page> {
+    use smooth_spotify::Item;
+    let song = |n: &str, by: &str, ms: u32, current: bool| Item {
+        name: n.into(),
+        sub: by.into(),
+        ms,
+        current,
+        uri: format!("spotify:track:{n}"),
+        artist: "spotify:artist:x".into(),
+        album: "spotify:album:x".into(),
+        ..Default::default()
+    };
+    let songs = vec![
+        song("Toxicity", "System Of A Down", 219_000, false),
+        song("Wanted Dead Or Alive", "Bon Jovi", 308_000, false),
+        song("The Red", "Chevelle", 238_000, true),
+        song("Come Out and Play", "The Offspring", 197_000, false),
+        song("Burn It to the Ground", "Nickelback", 212_000, false),
+    ];
+    let album = |n: &str, y: &str| Item { name: n.into(), sub: y.into(), uri: format!("spotify:album:{n}"), ..Default::default() };
+    match name {
+        "library-playlist" => vec![smooth_spotify::Page { kind: smooth_spotify::Kind::Playlist, uri: "spotify:playlist:x".into(), name: "Antisocial Dad Rock".into(), songs, ..Default::default() }],
+        "library-artist" => vec![smooth_spotify::Page {
+            kind: smooth_spotify::Kind::Artist,
+            uri: "spotify:artist:x".into(),
+            name: "Bon Jovi".into(),
+            songs: songs[..3].to_vec(),
+            albums: vec![album("Slippery When Wet", "1986"), album("Crush", "2000"), album("New Jersey", "1988"), album("Keep the Faith", "1992"), album("These Days", "1995")],
+            ..Default::default()
+        }],
+        "library-album" => vec![smooth_spotify::Page {
+            kind: smooth_spotify::Kind::Album,
+            uri: "spotify:album:x".into(),
+            name: "Slippery When Wet".into(),
+            by: "Bon Jovi".into(),
+            year: 1986,
+            songs: songs.clone(),
+            albums: vec![album("Crush", "2000"), album("New Jersey", "1988"), album("Keep the Faith", "1992"), album("These Days", "1995")],
+            ..Default::default()
+        }],
+        _ => vec![],
+    }
 }

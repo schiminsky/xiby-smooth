@@ -55,12 +55,49 @@ Uma página *Dispositivos* nas configurações, direto no hardware, sem OpenRGB 
 
 ### Spotify
 
-<img src="docs/images/xiby/painel-inicial.png" width="360" alt="O painel inicial com a música do Spotify tocando, com capa, barra de progresso e controles">
+<img src="docs/images/xiby/spotify-biblioteca.png" width="560" alt="A biblioteca do Spotify: à esquerda a música tocando, com capa, tempo, controles, volume e o que vem a seguir; à direita os álbuns em capas do mesmo tamanho">
 
-O Smooth vira um aparelho do Spotify Connect chamado *Smooth* (feito com o [librespot](https://github.com/librespot-org/librespot)),
-que toca sem o app do Spotify aberto. Ele entra nos controles de mídia do Windows, então a música aparece na pílula e no
-painel inicial e responde às teclas de mídia. A biblioteca (playlists, álbuns, a fila e a busca) abre pelo fone no painel inicial.
-Precisa do Spotify **Premium**.
+O Smooth vira um aparelho do Spotify Connect (feito com o [librespot](https://github.com/librespot-org/librespot)), que toca
+sem o app do Spotify aberto. No Spotify ele aparece com o nome do computador, como o app oficial. Precisa do Spotify **Premium**.
+
+- **Na faixa:** o fone ao lado do escudo abre a biblioteca; quando uma música toca pelo Smooth, a pílula dela entra no lugar do fone.
+- **A biblioteca:** à esquerda, o que toca (capa, tempo, aleatório, voltar, tocar, avançar, repetir, volume) e o que vem a seguir;
+  à direita, as playlists e os álbuns em capas do mesmo tamanho e a busca.
+- **Páginas de playlist, álbum e artista,** com uma faixa na cor da capa: tocar, tocar em ordem aleatória, a rádio do artista,
+  as mais tocadas, a discografia e mais do mesmo artista.
+- **Botão direito** em qualquer música ou capa: tocar agora, adicionar à fila, ir para a rádio da música, ir para o artista ou
+  para o álbum, copiar o link e abrir no navegador.
+- **Conta no seu histórico.** O librespot toca sem avisar o Spotify, então nada entrava em *Tocadas recentemente*, nas
+  estatísticas nem na Retrospectiva. O Smooth manda, a cada música, o mesmo aviso que o app de computador manda (o caminho
+  descoberto em [librespot#1759](https://github.com/librespot-org/librespot/pull/1759)), com o tempo que ela tocou de verdade.
+  Se o Smooth fechar ou o PC dormir no meio de uma música, ela é enviada na próxima vez. É um caminho que a Spotify não
+  documenta: se ela mudar alguma coisa, o player continua tocando, só o aviso para.
+
+### Dois players ao mesmo tempo
+
+Música e vídeo juntos (o Spotify baixinho e um vídeo no navegador) ficam cada um com a sua pílula, a sua capa e a sua onda
+de som, que se mexe só com o som daquele app. A roda do mouse em cima de cada um muda o volume dele. Um clique abre o
+cartão do player, com os controles e o volume do app; o do Spotify abre a biblioteca.
+
+### Netflix e outros serviços no navegador
+
+A Netflix no navegador não diz ao Windows o que está passando, só "Netflix". A extensão em
+[`extras/streaming-midia`](extras/streaming-midia) lê na página o episódio e a série e busca a capa pelo nome (no
+[TVmaze](https://www.tvmaze.com) e na Wikipédia): na faixa aparece "E2 · Beater", *Sword Art Online*, com a capa. Também cobre
+Prime Video, Disney+, Max, Crunchyroll, Globoplay, Paramount+, Apple TV+ e MUBI quando eles não informam nada. Para instalar no
+Edge ou no Chrome, veja o [LEIAME](extras/streaming-midia/LEIAME.md).
+
+### Notificações
+
+Duas formas, em *Configurações › Notificações › Onde aparecem*:
+
+- **Compacto:** tudo dentro da faixa, como uma pílula curta depois do que está tocando, que some sozinha.
+- **Estendido:** fora da faixa. A notificação de um app aberto (Discord, Claude…) sai de baixo do ícone dele; a do Windows e a
+  do próprio Smooth (um print, o Windows Defender) descem do escudo.
+
+Em nenhuma das duas a notificação toma o lugar da música ou da agenda. E com *Esconder os balões do Windows*, os balões do
+canto da tela somem enquanto o Smooth está aberto: as notificações continuam na central do Windows, e os balões voltam quando o
+Smooth fecha.
 
 ### Volume por app
 
@@ -68,7 +105,8 @@ A roda do mouse em cima do ícone de um app muda só o volume dele. Em cima da p
 
 ### Outros
 
-- Tradução para português do Brasil das partes novas.
+- Tradução das partes novas para os 15 idiomas do Smooth.
+- O escudo abre o painel inicial (foco, guardados, calendário); a música saiu de lá e ficou na própria faixa.
 - A lista dos programas que mais usam memória mostra a memória que eles ocupam de verdade, como o Gerenciador de Tarefas,
   e não a que reservaram.
 - Na primeira vez, as cores, os efeitos e as macros do Xiby Shield são trazidos de lá, e o login do Spotify também.
@@ -98,10 +136,10 @@ Como o Smooth, o programa é software livre sob a [GNU GPL, versão 3](LICENSE);
 usados em qualquer coisa, sob MIT ou Apache 2.0.
 
 - As partes que vieram do [Xiby Shield](https://github.com/schiminsky/xiby-shield) (temperaturas, RGB, macros, Spotify) são do
-  mesmo autor e, como ele, estão sob a GPL 3.
+  mesmo autor e, como ele, estão sob a GPL 3. A extensão de `extras/streaming-midia` também.
 - Os módulos do PawnIO em [`crates/hardware/modules`](crates/hardware/modules) são do projeto PawnIO, sob a LGPL 2.1.
 - O librespot é MIT. Os dados do clima são do [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
 O Smooth foi criado pelo [fursonek](https://github.com/fursonek), e o original está em
 [fursonek/smooth](https://github.com/fursonek/smooth). Esta versão não tem ligação oficial com ele. Não é afiliado à Microsoft,
-à Spotify, à Razer, à NVIDIA nem à ASUS.
+à Spotify, à Netflix, à Razer, à NVIDIA nem à ASUS.

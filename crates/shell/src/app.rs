@@ -361,6 +361,7 @@ impl App {
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
         a.take_from_xiby();
+        a.banners();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -621,6 +622,9 @@ impl App {
                     }
                 }
                 self.shot_expires();
+                if self.panel() == Some(&What::Alert) && !crate::views::alert::showing(&self.st) {
+                    self.close(false);
+                }
                 self.dirty |= topic::PILL | topic::NOTES;
             }
             Tick::Paste => self.go_on_pasting(),
@@ -1781,7 +1785,7 @@ impl App {
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
         // Home shows the volume of a second player.
-        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home);
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home | What::Player(_));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -1794,7 +1798,13 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Library => self.to.spotify.send(smooth_spotify::Cmd::List(self.st.spotify.tab)),
+            What::Library => {
+                // The songs of what plays, for "Up next", then the tab.
+                self.to.spotify.send(smooth_spotify::Cmd::List(smooth_spotify::Tab::Queue));
+                let tab = if self.st.spotify.tab == smooth_spotify::Tab::Queue { smooth_spotify::Tab::Playlists } else { self.st.spotify.tab };
+                self.st.spotify.tab = tab;
+                self.to.spotify.send(smooth_spotify::Cmd::List(tab));
+            }
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -1841,6 +1851,10 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Alert {
+            self.st.alert_card = false;
+            self.dirty |= topic::PILL;
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -1932,6 +1946,15 @@ impl App {
     pub fn toast(&mut self, n: notify::Note) {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
+        // A sender Windows did not know yet: from its next notification on, only Smooth shows it.
+        if self.st.cfg.alerts.hide_windows && self.st.cfg.alerts.in_pill && !n.aumid.is_empty() {
+            let a = n.aumid.clone();
+            util::thread("banners", move || {
+                if !smooth_platform::banners::hidden(&a) {
+                    smooth_platform::banners::hide();
+                }
+            });
+        }
         let text = format!("{}\n{}", n.title, n.body);
         let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
         self.said = (text, Instant::now());
@@ -1955,12 +1978,53 @@ impl App {
         if self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
+            self.show_alert();
         }
+    }
+    /// Windows' banners in the corner: off while Smooth shows notifications itself, back otherwise.
+    pub fn banners(&self) {
+        let off = self.st.cfg.alerts.hide_windows && self.st.cfg.alerts.in_pill;
+        util::thread("banners", move || if off { smooth_platform::banners::hide() } else { smooth_platform::banners::show() });
+    }
+    /// With "Extended", a notification goes out of the bar: under the icon of the app that sent it,
+    /// or under the mark. Not while something else is open: then it stays in the strip.
+    pub fn show_alert(&mut self) {
+        if self.st.cfg.alerts.place != smooth_core::config::AlertPlace::Extended {
+            return;
+        }
+        if self.shown.panel.as_ref().is_some_and(|p| p.what != What::Alert) || self.shown.menu.is_some() {
+            return;
+        }
+        let Some((monitor, from)) = self.alert_anchor() else { return };
+        self.open_soft(What::Alert, monitor, from);
+        self.st.alert_card = true;
+        self.dirty |= topic::PILL;
+    }
+    fn alert_anchor(&self) -> Option<(isize, Rect)> {
+        let s = self.screen(self.here())?;
+        let shot_newer = self.st.shot.is_some_and(|sh| self.st.toast.as_ref().is_none_or(|t| sh.until > t.until));
+        if let Some(n) = self.st.toast.as_ref().map(|t| &t.note).filter(|n| !shot_newer && !n.aumid.is_empty()) {
+            let windows = self.st.wins.iter().filter_map(|w| Some((self.st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+            if let Some(id) = smooth_core::tasks::media_owner(&n.aumid, windows) {
+                if let Some(bar) = s.surface(Slot::Bar(Island::Apps)) {
+                    if let Some(b) = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::App(x) if x == id)) {
+                        return Some((s.m.id, b.r.offset(bar.rect.x, bar.rect.y)));
+                    }
+                }
+            }
+        }
+        let bar = s.surface(Slot::Bar(Island::Pill))?;
+        let mark = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(What::Home))).map(|b| b.r.offset(bar.rect.x, bar.rect.y));
+        // Hanging from the mark, its left edge in line with it, not pushed into the corner.
+        let w = crate::views::alert::size(&self.st).0;
+        let r = mark.unwrap_or(bar.rect);
+        Some((s.m.id, rect(r.x - 4.0, r.y, w, r.h)))
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.show_alert();
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -2227,10 +2291,30 @@ impl App {
             Event::Covers(c) => {
                 let mut icons = self.st.icons.borrow_mut();
                 for (url, bytes) in c {
-                    let p = os::image::decode(&bytes, 96).ok().map(|p| Bitmap::new(p.w, p.h, p.bgra));
-                    icons.insert(format!("spotify:{url}"), p);
+                    let p = os::image::decode(&bytes, 192).ok();
+                    if let Some(t) = p.as_ref().and_then(|p| smooth_core::color::accent(&p.rgba())) {
+                        self.st.spotify.tints.insert(url.clone(), t);
+                    }
+                    icons.insert(format!("spotify:{url}"), p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 }
                 self.dirty |= topic::ICONS;
+            }
+            Event::Page(p) => {
+                let pages = &mut self.st.spotify.pages;
+                match pages.last_mut() {
+                    // The same page, now full (or failed): in place, keeping what it knew.
+                    Some(top) if top.uri == p.uri => {
+                        let (name, cover, kind) = (top.name.clone(), top.cover.clone(), top.kind);
+                        *top = p;
+                        if top.name.is_empty() {
+                            (top.name, top.kind) = (name, kind);
+                        }
+                        if top.cover.is_empty() {
+                            top.cover = cover;
+                        }
+                    }
+                    _ => pages.push(p),
+                }
             }
         }
         self.dirty |= topic::VIEW;
@@ -2282,6 +2366,9 @@ impl App {
                 let _ = self.to.gear.send(Cmd::GameLight(b.game_mode));
                 self.take_keys();
             }
+        }
+        if was.alerts.hide_windows != now.alerts.hide_windows || was.alerts.in_pill != now.alerts.in_pill {
+            self.banners();
         }
         if was.macros != now.macros {
             crate::gear::macros(&now.macros.list);
@@ -2389,6 +2476,8 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        // Windows shows its banners again once Smooth is gone.
+        smooth_platform::banners::show();
         self.screen_time();
         self.save();
         audio::stop_listening(0);

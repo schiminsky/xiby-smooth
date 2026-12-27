@@ -444,7 +444,10 @@ impl App {
     /// The glass gives way a little under the finger.
     fn squeeze(&mut self, n: usize, slot: Slot, down: bool) {
         let on = if down { self.motion.feedback() } else { self.motion.bounce() };
-        let island = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(i)) if *i != Island::Apps);
+        // In the strip the pill holds several buttons (the mark, the headphones, each player):
+        // only the one under the finger answers, not the whole of it.
+        let several = slot == Slot::Bar(Island::Pill) && self.st.cfg.bar.strip;
+        let island = !several && matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(i)) if *i != Island::Apps);
         // Letting go always counts, whatever the island has become since.
         if !down || island && !self.motion.reduced {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.glass.press(down, on));
@@ -579,6 +582,20 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::SpotifyVolume => {
+                let n = (v * 100.0).round() as u8;
+                if let Some(p) = &mut self.st.spotify.playing {
+                    p.volume = n;
+                }
+                self.to.spotify.send(smooth_spotify::Cmd::Volume(n));
+                self.dirty |= topic::MEDIA;
+            }
+            Slide::SpotifySeek => {
+                if let Some(p) = &mut self.st.spotify.playing {
+                    p.position_ms = (p.duration_ms as f32 * v) as u64;
+                    self.dirty |= topic::MEDIA;
+                }
+            }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
             Slide::LightBrightness(d) | Slide::LightSpeed(d) => {
@@ -599,6 +616,9 @@ impl App {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        }
+        if let (Slide::SpotifySeek, Some(p)) = (s, &self.st.spotify.playing) {
+            self.to.spotify.send(smooth_spotify::Cmd::Seek(p.position_ms as u32));
         }
     }
 

@@ -12,8 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows.workspace = true
 librespot = { version = "0.8", default-features = false, features = ["rodio-backend", "native-tls"] }
-tokio = { version = "1", features = ["rt", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
 oauth2 = { version = "5", default-features = false }
 url = "2"
@@ -21,4 +22,7 @@ protobuf = "3"
 protobuf-json-mapping = "3"
 cpal = "0.16"
 futures-util = "0.3"
+# Reporting what was heard, so it counts in the account's history (see listens.rs).
+flate2 = "1"
+sha1 = "0.10"
 http = "1"

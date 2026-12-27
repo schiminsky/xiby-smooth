@@ -129,6 +129,35 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::Spotify(it, context) => {
+            use smooth_spotify::Cmd;
+            let sp = |c: Cmd| Act::Spotify(c);
+            let link = smooth_spotify::web_link(&it.uri);
+            let mut v = vec![];
+            if it.uri.starts_with("spotify:track:") || it.uri.starts_with("spotify:episode:") {
+                v.push(i(g::PLAY, tr("Play now"), sp(Cmd::PlayIn { context: context.clone(), track: it.uri.clone(), shuffle: false })));
+                v.push(i(g::QUEUE, tr("Add to queue"), sp(Cmd::Queue(it.uri.clone()))));
+                v.push(None);
+                v.push(i(g::RADIO, tr("Go to song radio"), sp(Cmd::Radio(it.uri.clone()))));
+                if !it.artist.is_empty() {
+                    v.push(i(g::PERSON, tr("Go to artist"), sp(Cmd::Open(it.artist.clone()))));
+                }
+                if !it.album.is_empty() {
+                    v.push(i(g::ALBUM, tr("Go to album"), sp(Cmd::Open(it.album.clone()))));
+                }
+            } else {
+                v.push(i(g::WINDOW, tr("Open"), sp(Cmd::Open(it.uri.clone()))));
+                v.push(i(g::PLAY, tr("Play"), sp(Cmd::PlayIn { context: it.uri.clone(), track: String::new(), shuffle: false })));
+                v.push(i(g::SHUFFLE, tr("Play shuffled"), sp(Cmd::PlayIn { context: it.uri.clone(), track: String::new(), shuffle: true })));
+                if it.uri.starts_with("spotify:artist:") {
+                    v.push(i(g::RADIO, tr("Go to artist radio"), sp(Cmd::Radio(it.uri.clone()))));
+                }
+            }
+            v.push(None);
+            v.push(i(g::COPY, tr("Copy link"), Act::Copy(link.clone())));
+            v.push(i(g::GLOBE, tr("Open in the browser"), Act::Url(link)));
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

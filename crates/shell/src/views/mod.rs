@@ -1,9 +1,11 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
+pub mod alert;
 pub mod bar;
 pub mod clips;
 pub mod home;
 pub mod library;
 pub mod menu;
+pub mod player;
 pub mod quick;
 pub mod settings;
 pub mod start;
@@ -68,6 +70,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Tip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
         What::Library => "Spotify".into(),
+        What::Player(_) => tr("Playing").into(),
+        What::Alert => tr("Notifications").into(),
     }
 }
 
@@ -102,6 +106,8 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
         What::Library => VIEW | EDIT | ICONS | MEDIA,
+        What::Player(_) => MEDIA | ICONS | SOUND | VIEW | EDIT,
+        What::Alert => NOTES | PILL | ICONS | VIEW,
     }
 }
 
@@ -177,6 +183,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
         What::Library => library::size(ctx),
+        What::Player(b) => player::size(st, *b),
+        What::Alert => alert::size(st),
     }
 }
 
@@ -225,6 +233,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
         What::Library => library::draw(ui),
+        What::Player(b) => player::draw(ui, *b),
+        What::Alert => alert::draw(ui),
     }
 }
 

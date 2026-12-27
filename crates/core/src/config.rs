@@ -42,6 +42,11 @@ choice!(
     Agents { Off, Needed, All }
 );
 choice!(
+    /// Where notifications show, with the strip: inside it, after what plays; or out of it, under
+    /// the icon of the app that sent it (or under the mark, for Windows and Smooth itself).
+    AlertPlace { Compact, Extended }
+);
+choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
@@ -335,6 +340,9 @@ pub struct Alerts {
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
+    pub place: AlertPlace,
+    /// Windows' own banners, in the corner, are off while Smooth runs.
+    pub hide_windows: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -449,7 +457,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![], place: AlertPlace::Compact, hide_windows: false }
     }
 }
 impl Default for Games {

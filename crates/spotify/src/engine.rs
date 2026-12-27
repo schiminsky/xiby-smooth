@@ -1,5 +1,6 @@
 //! The device and the thread that runs it.
-use crate::{pb, Cmd, Event, Item, Note, Playing, Saved, State, Tab, DEVICE};
+use crate::listens::{End, Heard, Pending, Reporter};
+use crate::{pb, Cmd, Event, Item, Kind, Note, Page, Playing, Saved, State, Tab};
 use librespot::connect::{ConnectConfig, LoadRequest, LoadRequestOptions, Spirc};
 use librespot::core::{authentication::Credentials, cache::Cache, config::DeviceType, config::SessionConfig, session::Session};
 use librespot::playback::audio_backend::{self, Sink, SinkResult};
@@ -296,6 +297,8 @@ enum Inner {
     Playlists(Vec<Entry>),
     List { tab: Tab, items: Vec<Entry> },
     ListFailed { tab: Tab },
+    Page(Page),
+    PageFailed(String),
     Covers(Vec<(String, Vec<u8>)>),
     Problem(String),
     User(String),
@@ -323,13 +326,103 @@ async fn playlists(session: &Session) -> Result<Vec<Entry>, String> {
             attr.picture_size.iter().find(|p| p.target_name() == "small" || p.target_name() == "default").or(attr.picture_size.first()).map(|p| p.url().to_string()).unwrap_or_default()
         };
         let songs = c.meta_items.get(i).map(|m| m.length()).unwrap_or(0);
-        v.push(Entry { item: Item { name: attr.name().to_string(), sub: format!("{songs}"), cover, current: false }, uri });
+        v.push(Entry { item: Item { name: attr.name().to_string(), sub: format!("{songs}"), cover, uri: uri.clone(), ..Default::default() }, uri });
     }
     Ok(v)
 }
 
+/// The picture nearest 300 px: sharp in the grid of covers, light enough for a long list.
 fn small_cover(covers: &[librespot::metadata::image::Image]) -> String {
-    covers.iter().min_by_key(|i| i.width).and_then(|i| i.id.to_base16().ok()).map(|h| format!("https://i.scdn.co/image/{h}")).unwrap_or_default()
+    covers.iter().min_by_key(|i| (i.width - 300).abs()).and_then(|i| i.id.to_base16().ok()).map(|h| format!("https://i.scdn.co/image/{h}")).unwrap_or_default()
+}
+
+/// A song as a row: its artists, its album's cover, where to go from it.
+fn song(t: librespot::metadata::Track) -> Item {
+    let sub = t.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
+    Item {
+        name: t.name,
+        sub,
+        cover: small_cover(&t.album.covers.0),
+        uri: t.id.to_uri().unwrap_or_default(),
+        artist: t.artists.first().and_then(|a| a.id.to_uri().ok()).unwrap_or_default(),
+        album: t.album.id.to_uri().unwrap_or_default(),
+        ms: t.duration.max(0) as u32,
+        current: false,
+    }
+}
+
+/// Some albums, newest first: an artist's, or more of an album's artist.
+async fn albums_of(session: &Session, uris: Vec<librespot::core::SpotifyUri>) -> Vec<Item> {
+    use librespot::metadata::{Album, Metadata};
+    let asks = uris.into_iter().map(|id| async move {
+        let a = Album::get(session, &id).await.ok()?;
+        Some((a.date.0.unix_timestamp(), Item { name: a.name, sub: a.date.0.year().to_string(), cover: small_cover(&a.covers.0), uri: id.to_uri().ok()?, ..Default::default() }))
+    });
+    let mut v: Vec<_> = futures_util::future::join_all(asks).await.into_iter().flatten().collect();
+    v.sort_by_key(|x| -x.0);
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// A playlist, an album or an artist as a page. `known`: what the list of playlists says of it.
+async fn page(session: &Session, uri: String, known: Item) -> Result<Page, String> {
+    use librespot::core::SpotifyUri;
+    use librespot::metadata::{Album, Artist, Metadata, Track};
+    let id = || SpotifyUri::from_uri(&uri).map_err(|e| e.to_string());
+    if uri.starts_with("spotify:album:") {
+        let a = Album::get(session, &id()?).await.map_err(|e| e.to_string())?;
+        let asks = a.tracks().cloned().map(|t| async move { Track::get(session, &t).await.ok().map(song) });
+        let songs = futures_util::future::join_all(asks).await.into_iter().flatten().collect();
+        let first = a.artists.0.first();
+        let mut more = vec![];
+        if let Some(x) = first {
+            if let Ok(ar) = Artist::get(session, &x.id).await {
+                let others = ar.albums_current().filter(|u| **u != a.id).take(8).cloned().collect();
+                more = albums_of(session, others).await;
+            }
+        }
+        return Ok(Page {
+            kind: Kind::Album,
+            uri,
+            name: a.name.clone(),
+            by: first.map(|x| x.name.clone()).unwrap_or_default(),
+            by_uri: first.and_then(|x| x.id.to_uri().ok()).unwrap_or_default(),
+            year: a.date.0.year(),
+            cover: small_cover(&a.covers.0),
+            songs,
+            albums: more,
+            ..Default::default()
+        });
+    }
+    if uri.starts_with("spotify:artist:") {
+        let ar = Artist::get(session, &id()?).await.map_err(|e| e.to_string())?;
+        let top = ar.top_tracks.for_country(&session.country()).0.into_iter().take(5);
+        let asks = top.map(|t| async move { Track::get(session, &t).await.ok().map(song) });
+        let songs = futures_util::future::join_all(asks).await.into_iter().flatten().collect();
+        let albums = albums_of(session, ar.albums_current().take(12).cloned().collect()).await;
+        let singles = albums_of(session, ar.singles_current().take(12).cloned().collect()).await;
+        let photo = if ar.portraits.0.is_empty() { &ar.portrait_group.0 } else { &ar.portraits.0 };
+        return Ok(Page { kind: Kind::Artist, uri, name: ar.name, cover: small_cover(photo), songs, albums, singles, ..Default::default() });
+    }
+    let songs = tracks(session, &uri, 300).await?.into_iter().map(|e| e.item).collect();
+    Ok(Page { kind: Kind::Playlist, uri, name: known.name, cover: known.cover, songs, ..Default::default() })
+}
+
+/// The playlist that Spotify makes from a song or an artist, as the app's "Go to radio".
+async fn radio(session: &Session, seed: &str) -> Result<String, String> {
+    let id = librespot::core::SpotifyUri::from_uri(seed).map_err(|e| e.to_string())?;
+    let b = session.spclient().get_radio_for_track(&id).await.map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+    v["mediaItems"][0]["uri"].as_str().map(str::to_string).ok_or_else(|| "no radio for this".into())
+}
+
+/// The address of an item on the web: open.spotify.com/track/….
+pub fn web_link(uri: &str) -> String {
+    let parts: Vec<&str> = uri.split(':').collect();
+    match parts.as_slice() {
+        ["spotify", "user", _, "collection"] | [] | [""] => "https://open.spotify.com/collection/tracks".into(),
+        ["spotify", kind, id] => format!("https://open.spotify.com/{kind}/{id}"),
+        _ => "https://open.spotify.com".into(),
+    }
 }
 
 /// The songs of a playlist, an album or the liked songs, up to `max`.
@@ -358,8 +451,7 @@ async fn tracks(session: &Session, context: &str, max: usize) -> Result<Vec<Entr
     let asks = uris.iter().map(|u| async move {
         let id = SpotifyUri::from_uri(u).ok()?;
         let t = Track::get(session, &id).await.ok()?;
-        let sub = t.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
-        Some(Entry { item: Item { name: t.name, sub, cover: small_cover(&t.album.covers.0), current: false }, uri: u.clone() })
+        Some(Entry { item: song(t), uri: u.clone() })
     });
     Ok(futures_util::future::join_all(asks).await.into_iter().flatten().collect())
 }
@@ -390,7 +482,7 @@ async fn albums(session: &Session) -> Result<Vec<Entry>, String> {
         let id = SpotifyUri::from_uri(u).ok()?;
         let a = Album::get(session, &id).await.ok()?;
         let sub = a.artists.iter().map(|x| x.name.clone()).collect::<Vec<_>>().join(", ");
-        Some(Entry { item: Item { name: a.name, sub, cover: small_cover(&a.covers.0), current: false }, uri: u.clone() })
+        Some(Entry { item: Item { name: a.name, sub, cover: small_cover(&a.covers.0), uri: u.clone(), ..Default::default() }, uri: u.clone() })
     });
     Ok(futures_util::future::join_all(asks).await.into_iter().flatten().collect())
 }
@@ -442,7 +534,7 @@ fn device(device_id: String, volume: u8, cache: PathBuf, sh: Shared) {
                     Box::new(Output::open(AudioFormat::default())) as Box<dyn Sink>
                 });
                 let mut events = player.get_player_event_channel();
-                let conf = ConnectConfig { name: DEVICE.into(), device_type: DeviceType::Computer, initial_volume: (volume as u32 * u16::MAX as u32 / 100) as u16, ..Default::default() };
+                let conf = ConnectConfig { name: crate::device_name(), device_type: DeviceType::Computer, initial_volume: (volume as u32 * u16::MAX as u32 / 100) as u16, ..Default::default() };
                 // Just after sleep the network may still be coming back: give up after 30 s.
                 let (spirc, task) = tokio::time::timeout(Duration::from_secs(30), Spirc::new(conf, session.clone(), cred, player, mixer))
                     .await
@@ -456,11 +548,96 @@ fn device(device_id: String, volume: u8, cache: PathBuf, sh: Shared) {
                 if let Ok(mut x) = live.lock() {
                     *x = Some((tokio::runtime::Handle::current(), session.clone()));
                 }
+                // What was heard goes to Spotify on a task of its own, so the events never wait for it.
+                let (heard_tx, mut heard_rx) = tokio::sync::mpsc::unbounded_channel::<(Heard, End)>();
+                let mut reporter = Reporter::new(session.clone());
+                let pending = LOG_DIR.lock().ok().and_then(|d| d.clone()).map(|d| Arc::new(Pending::new(d)));
+                let book = pending.clone();
+                tokio::spawn(async move {
+                    // First what a run before left: the song cut off when Smooth closed, and the plays
+                    // the network did not let through.
+                    let mut left = book.as_ref().map(|b| b.take()).unwrap_or_default().into_iter();
+                    loop {
+                        let (h, end) = match left.next() {
+                            Some(x) => x,
+                            None => match heard_rx.recv().await {
+                                Some(x) => x,
+                                None => break,
+                            },
+                        };
+                        let uri = h.uri.to_uri().unwrap_or_default();
+                        let keep = book.as_ref().map(|b| (b.clone(), Heard::copy(&h)));
+                        match reporter.report(h, end).await {
+                            Ok(done) if !done.is_empty() => log(&format!("listens: reported {done}")),
+                            Ok(_) => {}
+                            Err(e) if e.again => {
+                                log(&format!("listens: {uri}: {e} (kept for later)"));
+                                if let Some((b, h)) = keep {
+                                    b.later(&h, end);
+                                }
+                            }
+                            Err(e) => log(&format!("listens: {uri}: {e}")),
+                        }
+                    }
+                });
                 let s = send2.clone();
                 let listen = async move {
                     use librespot::metadata::audio::UniqueFields;
                     use librespot::playback::player::PlayerEvent as E;
-                    while let Some(e) = events.recv().await {
+                    let mut heard: Option<Heard> = None;
+                    let done = |h: Option<Heard>, end: End| {
+                        if let Some(mut h) = h {
+                            h.pause();
+                            if let Some(p) = &pending {
+                                p.now(None);
+                            }
+                            let _ = heard_tx.send((h, end));
+                        }
+                    };
+                    // The song under way is written down now and then, so closing Smooth (or the
+                    // computer sleeping) loses at most a few seconds of it.
+                    let mut tick = tokio::time::interval(Duration::from_secs(10));
+                    loop {
+                        let e = tokio::select! {
+                            e = events.recv() => match e {
+                                Some(e) => e,
+                                None => break,
+                            },
+                            _ = tick.tick() => {
+                                if let (Some(p), Some(h)) = (&pending, heard.as_ref().filter(|h| h.playing())) {
+                                    p.now(Some(h));
+                                }
+                                continue;
+                            }
+                        };
+                        match &e {
+                            // Back to the start of the same song after a real listen (the "previous"
+                            // button, or a repeat by hand) is a play of its own, as in the app.
+                            E::Seeked { track_id, position_ms, .. } if *position_ms < 3000 && heard.as_ref().is_some_and(|h| &h.uri == track_id && h.played() >= Duration::from_secs(30)) => {
+                                let was = heard.as_ref().is_some_and(|h| h.playing());
+                                done(heard.take(), End::Cut);
+                                let mut h = Heard::new(track_id.clone());
+                                if was {
+                                    h.play();
+                                }
+                                heard = Some(h);
+                            }
+                            E::Playing { track_id, .. } => {
+                                if heard.as_ref().is_some_and(|h| &h.uri != track_id) {
+                                    done(heard.take(), End::Cut);
+                                }
+                                heard.get_or_insert_with(|| Heard::new(track_id.clone())).play();
+                            }
+                            E::Paused { track_id, .. } => {
+                                if let Some(h) = heard.as_mut().filter(|h| &h.uri == track_id) {
+                                    h.pause();
+                                }
+                            }
+                            E::EndOfTrack { track_id, .. } if heard.as_ref().is_some_and(|h| &h.uri == track_id) => done(heard.take(), End::Done),
+                            E::Loading { track_id, .. } if heard.as_ref().is_some_and(|h| &h.uri != track_id) => done(heard.take(), End::Cut),
+                            E::Stopped { .. } | E::SessionDisconnected { .. } => done(heard.take(), End::Cut),
+                            _ => {}
+                        }
                         let m = match e {
                             E::TrackChanged { audio_item: a } => {
                                 let artist = match &a.unique_fields {
@@ -776,6 +953,15 @@ impl<F: Fn(Event)> Run<F> {
                     (self.on)(Event::List { tab, items: vec![], note: Note::Failed });
                 }
             }
+            Inner::Page(mut p) => {
+                for s in &mut p.songs {
+                    s.current = !self.song.is_empty() && s.uri == self.song;
+                }
+                let covers = std::iter::once(&p.cover).chain(p.songs.iter().chain(&p.albums).chain(&p.singles).map(|i| &i.cover)).cloned().collect();
+                (self.on)(Event::Page(p));
+                fetch_covers(covers, &self.http, &self.tx);
+            }
+            Inner::PageFailed(uri) => (self.on)(Event::Page(Page { uri, note: Note::Failed, ..Default::default() })),
             Inner::Covers(c) => (self.on)(Event::Covers(c)),
             Inner::Problem(e) => (self.on)(Event::Problem(e)),
         }
@@ -901,6 +1087,83 @@ impl<F: Fn(Event)> Run<F> {
                 };
                 r.map_err(|e| e.to_string())?;
                 return Ok(true);
+            }
+            Cmd::Open(uri) => {
+                let uri = if uri.is_empty() { self.liked() } else { uri };
+                let liked = uri == self.liked();
+                let mut known = self.playlists.iter().find(|e| e.uri == uri || e.uri.is_empty() && liked).map(|e| e.item.clone()).unwrap_or_default();
+                if known.name.is_empty() {
+                    known = self.lists.iter().flatten().find(|e| e.uri == uri).map(|e| e.item.clone()).unwrap_or_default();
+                }
+                let kind = if uri.starts_with("spotify:album:") {
+                    Kind::Album
+                } else if uri.starts_with("spotify:artist:") {
+                    Kind::Artist
+                } else {
+                    Kind::Playlist
+                };
+                (self.on)(Event::Page(Page { kind, uri: uri.clone(), name: known.name.clone(), cover: known.cover.clone(), note: Note::Loading, ..Default::default() }));
+                let (h, s) = self.live.lock().ok().and_then(|x| x.clone()).ok_or("the device is still connecting")?;
+                let t = self.tx.clone();
+                h.spawn(async move {
+                    let m = match page(&s, uri.clone(), known).await {
+                        Ok(p) => Inner::Page(p),
+                        Err(e) => {
+                            log(&format!("page {uri}: {e}"));
+                            Inner::PageFailed(uri)
+                        }
+                    };
+                    let _ = t.send(Msg::In(m));
+                });
+            }
+            Cmd::PlayIn { context, track, shuffle } => {
+                use librespot::connect::{LoadContextOptions, Options, PlayingTrack};
+                // Nothing named: the liked songs, whose address the shell does not know.
+                let context = if context.is_empty() && track.is_empty() { self.liked() } else { context };
+                // A song of what plays (the queue on the left): in the same playlist.
+                let context = if context.is_empty() && self.lists[0].iter().any(|e| e.uri == track) { self.context.clone() } else { context };
+                let x = self.spirc()?;
+                x.activate().map_err(|e| e.to_string())?;
+                let options = LoadRequestOptions {
+                    start_playing: true,
+                    playing_track: (!track.is_empty()).then(|| PlayingTrack::Uri(track.clone())),
+                    context_options: shuffle.then_some(LoadContextOptions::Options(Options { shuffle: true, repeat: false, repeat_track: false })),
+                    ..Default::default()
+                };
+                let r = if context.is_empty() {
+                    self.context.clear();
+                    x.load(LoadRequest::from_tracks(vec![track], options))
+                } else {
+                    self.context = context.clone();
+                    self.lists[0].clear();
+                    x.load(LoadRequest::from_context_uri(context, options))
+                };
+                r.map_err(|e| e.to_string())?;
+                return Ok(true);
+            }
+            Cmd::Queue(uri) => {
+                // The device's own queue: librespot has no way in, the Web API does.
+                let token = self.api.access(&mut self.saved, &self.p)?;
+                let url = format!("https://api.spotify.com/v1/me/player/queue?uri={}&device_id={}", enc(&uri), self.saved.device_id);
+                let r = self.http.post(url).bearer_auth(token).header("content-length", "0").send().map_err(|e| e.to_string())?;
+                if !r.status().is_success() {
+                    return Err(format!("could not add to the queue (HTTP {})", r.status().as_u16()));
+                }
+                // The queue tab is read again.
+                if self.open == Some(Tab::Queue) {
+                    return self.cmd(Cmd::List(Tab::Queue));
+                }
+            }
+            Cmd::Radio(seed) => {
+                let (h, s) = self.live.lock().ok().and_then(|x| x.clone()).ok_or("the device is still connecting")?;
+                let t = self.tx.clone();
+                h.spawn(async move {
+                    let m = match radio(&s, &seed).await {
+                        Ok(context) => Msg::Cmd(Cmd::PlayIn { context, track: String::new(), shuffle: false }),
+                        Err(e) => Msg::In(Inner::Problem(format!("No radio for this: {e}"))),
+                    };
+                    let _ = t.send(m);
+                });
             }
             Cmd::Search(q) => {
                 let q = q.trim().to_string();

@@ -2729,6 +2729,7 @@ name = "smooth-spotify"
 version = "0.6.0"
 dependencies = [
  "cpal",
+ "flate2",
  "futures-util",
  "http",
  "librespot",
@@ -2738,8 +2739,10 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha1",
  "tokio",
  "url",
+ "windows 0.62.2",
 ]
 
 [[package]]

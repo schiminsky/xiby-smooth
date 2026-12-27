@@ -47,6 +47,10 @@ pub enum What {
     Welcome(u8),
     /// Spotify's playlists, albums, queue and search.
     Library,
+    /// A notification out of the bar, under the icon of its app or under the mark.
+    Alert,
+    /// A player that is not Smooth's Spotify (a video, a stream): its card. `true`: the second one.
+    Player(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +77,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// A song, playlist, album or artist of Spotify, and what it plays in.
+    Spotify(smooth_spotify::Item, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +143,9 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    /// Smooth's Spotify: its volume and where in the song.
+    SpotifyVolume,
+    SpotifySeek,
     LightBrightness(smooth_core::lighting::Device),
     LightSpeed(smooth_core::lighting::Device),
 }
@@ -171,8 +180,10 @@ pub enum Act {
     /// Look for the parts with lights again.
     FindGear,
     MacroAdd,
-    /// The second player in the pill: open Home, where it has its row.
+    /// The second player in the pill: open its card, or the library if it is Smooth's Spotify.
     Beside,
+    /// Back from a page of the Spotify library.
+    SpotifyBack,
     MacroDelete(usize),
     Open(What),
     Toggle(What),
@@ -422,6 +433,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// The notification is out of the bar, in its card: the pill leaves it out.
+    pub alert_card: bool,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -515,6 +528,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            alert_card: false,
             code: None,
             shot: None,
             volume_until: None,
@@ -593,6 +607,10 @@ impl State {
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
+    /// Whether a player is Smooth's own Spotify, whose part of the pill opens the library.
+    pub fn ours(&self, title: &str) -> bool {
+        self.spotify.playing.as_ref().is_some_and(|p| p.title == title)
+    }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {
             return a.name.clone();
@@ -629,8 +647,10 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
-        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        // With the strip, a notification never takes the place of what is there: see `aside`.
+        let strip = self.cfg.bar.strip;
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && !strip);
+        let shot = self.shot.map(|s| s.until).filter(|t| *t > now && !strip);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
@@ -652,6 +672,21 @@ impl State {
             Pill::Media
         } else {
             Pill::Idle
+        }
+    }
+    /// With the strip, the notification beside what the pill shows: the newest of a screenshot and
+    /// a message. `None` when it has a card of its own.
+    pub fn aside(&self) -> Option<Pill> {
+        let now = Instant::now();
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        if !self.cfg.bar.strip || self.alert_card {
+            return None;
+        }
+        match (toast, shot) {
+            (_, Some(s)) if Some(s) > toast => Some(Pill::Shot),
+            (Some(_), _) => Some(Pill::Toast),
+            _ => None,
         }
     }
     /// T3 Code, if it is installed.
@@ -706,6 +741,10 @@ pub struct Spot {
     pub playing: Option<smooth_spotify::Playing>,
     pub tab: smooth_spotify::Tab,
     pub lists: HashMap<smooth_spotify::Tab, (Vec<smooth_spotify::Item>, smooth_spotify::Note)>,
+    /// The pages opened in the library, the last on top; empty: the covers of the tab.
+    pub pages: Vec<smooth_spotify::Page>,
+    /// The colour of each cover, for the band at the top of a page.
+    pub tints: HashMap<String, Color>,
 }
 impl Spot {
     pub fn ready(&self) -> bool {
