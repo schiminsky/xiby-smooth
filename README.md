@@ -1,11 +1,11 @@
-<p align="center"><img src="docs/images/xiby/visao-geral.jpg" width="100%" alt="O Xiby Smooth: a faixa no topo da tela, com música, apps, memória, processador, temperaturas, clima e relógio; abaixo, o painel inicial com o Spotify tocando e o painel das temperaturas"></p>
+<p align="center"><img src="docs/images/xiby/visao-geral.jpg" width="100%" alt="O Xiby Smooth: a faixa na base da tela, com música, apps, memória, processador, temperaturas, clima e relógio, e acima dela as configurações, a biblioteca do Spotify, o Iniciar, o painel inicial e o painel das temperaturas"></p>
 <h1 align="center">Xiby Smooth</h1>
 <p align="center">A minha versão do <a href="https://github.com/fursonek/smooth">Smooth</a>, do <a href="https://github.com/fursonek">fursonek</a>, com algumas mudanças para o meu uso.</p>
 
 O [Smooth](https://github.com/fursonek/smooth), do [fursonek](https://github.com/fursonek), substitui a barra de tarefas,
 o menu Iniciar, o Alt+Tab e as configurações rápidas do Windows 11. É um programa só, nativo, escrito em Rust.
 
-Esta é a versão que eu uso no dia a dia: o Smooth com uma faixa no topo da tela, pensada para um monitor ultrawide, e com o que
+Esta é a versão que eu uso no dia a dia: o Smooth com uma faixa na base da tela, pensada para um monitor ultrawide, e com o que
 eu usava no [Xiby Shield](https://github.com/schiminsky/xiby-shield), meu painel antigo: temperaturas, RGB dos periféricos,
 macros e Spotify. As mudanças foram feitas para o meu computador e para o meu jeito de usar.
 **Se alguém quiser usar, fique à vontade.**
@@ -54,8 +54,6 @@ Uma página *Dispositivos* nas configurações, direto no hardware, sem OpenRGB 
 - **Macros:** um atalho que digita um texto, com teclas entre chaves: `{enter}`, `{ctrl+c}`, `{wait 300}`…
 
 ### Spotify
-
-<img src="docs/images/xiby/spotify-biblioteca.png" width="560" alt="A biblioteca do Spotify: à esquerda a música tocando, com capa, tempo, controles, volume e o que vem a seguir; à direita os álbuns em capas do mesmo tamanho">
 
 O Smooth vira um aparelho do Spotify Connect (feito com o [librespot](https://github.com/librespot-org/librespot)), que toca
 sem o app do Spotify aberto. No Spotify ele aparece com o nome do computador, como o app oficial. Precisa do Spotify **Premium**.
