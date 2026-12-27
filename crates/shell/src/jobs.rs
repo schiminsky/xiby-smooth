@@ -26,6 +26,8 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
+    /// The sound of the player beside the main one.
+    BesideLevels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),

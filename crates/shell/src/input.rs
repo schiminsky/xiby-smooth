@@ -650,13 +650,16 @@ impl App {
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
         // Over an app on the bar: that app's volume, the others' stays.
-        let app = match self.hover {
-            Some((w, s, Some(place))) if w == h && s == slot && matches!(slot, Slot::Bar(_)) => self.screens[n].spot(slot, place).and_then(|(s, r)| match &s.act {
-                Act::App(id) => Some((id.clone(), r)),
-                _ => None,
-            }),
+        let under = match self.hover {
+            Some((w, s, Some(place))) if w == h && s == slot && matches!(slot, Slot::Bar(_)) => self.screens[n].spot(slot, place).map(|(s, r)| (s.act.clone(), r)),
             _ => None,
         };
+        let app = match &under {
+            Some((Act::App(id), r)) => Some((id.clone(), *r)),
+            _ => None,
+        };
+        // Over the second player in the pill: its volume, not the first one's.
+        let beside = matches!(under, Some((Act::Beside, _)));
         if let Some((id, r)) = app {
             let windows: Vec<isize> = self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default();
             let mut exes: Vec<String> = self.st.wins.iter().filter(|w| windows.contains(&w.hwnd)).map(|w| w.exe.clone()).collect();
@@ -682,7 +685,11 @@ impl App {
                 return;
             }
             self.turned -= steps * 60;
-            let ours = self.st.spotify.playing.as_ref().filter(|p| p.title == t.title);
+            let (app, title) = match t.beside.as_ref().filter(|_| beside) {
+                Some(b) => (b.app.clone(), b.title.clone()),
+                None => (t.app.clone(), t.title.clone()),
+            };
+            let ours = self.st.spotify.playing.as_ref().filter(|p| p.title == title);
             if let Some(p) = ours {
                 // Our own Spotify: its own volume, the one its app shows too.
                 let v = (p.volume as i32 + steps).clamp(0, 100) as u8;
@@ -695,10 +702,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             } else {
                 // Its programs, by the name Windows gives the player.
-                let app = t.app.rsplit('!').next().unwrap_or(&t.app).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
-                let name = self.st.app_name(&t.app);
-                let _ = self.to.audio.send(audio::Cmd::SessionStep(vec![app], steps));
-                self.wheeled = Some((if name.is_empty() { t.app.clone() } else { name }, self.screens[n].m.id, r));
+                let stem = app.rsplit('!').next().unwrap_or(&app).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+                let name = self.st.app_name(&app);
+                let _ = self.to.audio.send(audio::Cmd::SessionStep(vec![stem], steps));
+                self.wheeled = Some((if name.is_empty() { app.clone() } else { name }, self.screens[n].m.id, r));
             }
             return;
         }

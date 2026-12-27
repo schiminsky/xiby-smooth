@@ -695,6 +695,34 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(14.0);
             f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
             f.gap(16.0);
+            // A second player playing too: small, with its cover, beside the first.
+            if let Some(b) = &t.beside {
+                // The second player gets a pill of its own, drawn like the first.
+                let colour = st.beside_cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent);
+                let w = f.sh.measure(&b.title, 13.0, 600, None).0.max(f.sh.measure(&b.artist, 11.5, 400, None).0).ceil().clamp(60.0, 180.0) + 2.0;
+                let whole = 6.0 + 30.0 + 10.0 + w + 14.0 + 26.0 + 12.0;
+                f.add(whole, |ui, r| {
+                    let pill = r.center(r.w, (r.h - 6.0).min(40.0));
+                    let mut q = pill;
+                    q.cut_left(6.0);
+                    let pic = q.cut_left(30.0).center(30.0, 30.0);
+                    match &st.beside_cover {
+                        Some(k) => ui.p.image(&k.1, pic, 9.0, 1.0),
+                        None => ui.picture(&IconRef::App(b.app.clone()), pic),
+                    }
+                    q.cut_left(10.0);
+                    let text = q.cut_left(w);
+                    let (title, artist) = if b.artist.is_empty() { (rect(text.x, r.y, text.w, r.h), None) } else { (rect(text.x, 6.0, text.w, 18.0), Some(rect(text.x, 23.0, text.w, 16.0))) };
+                    ui.text(&b.title, title, 13.0, 600, c.text);
+                    if let Some(a) = artist {
+                        ui.text(&b.artist, a, 11.5, 400, c.dim);
+                    }
+                    q.cut_left(14.0);
+                    ui.out.wave2 = Some((q.cut_left(26.0).center(26.0, 20.0), colour));
+                    ui.spot(pill, &b.title, pill.h / 2.0, Act::Beside);
+                });
+                f.gap(12.0);
+            }
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

@@ -171,6 +171,8 @@ pub enum Act {
     /// Look for the parts with lights again.
     FindGear,
     MacroAdd,
+    /// The second player in the pill: open Home, where it has its row.
+    Beside,
     MacroDelete(usize),
     Open(What),
     Toggle(What),
@@ -393,6 +395,8 @@ pub struct State {
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+    /// The cover of the other player playing too.
+    pub beside_cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
@@ -490,6 +494,7 @@ impl State {
             track: None,
             players: vec![],
             cover: None,
+            beside_cover: None,
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,

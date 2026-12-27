@@ -721,6 +721,11 @@ impl Overlay {
             s.page.levels(v, time);
         }
     }
+    pub fn beside_levels(&self, v: &[f32; 5], time: Duration) {
+        for (_, s) in &self.bar {
+            s.page.beside_levels(v, time);
+        }
+    }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
     }

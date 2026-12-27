@@ -44,6 +44,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.media && st.track.is_some() {
         y += 116.0 + 10.0;
     }
+    if h.media && st.track.as_ref().is_some_and(|t| t.beside.is_some()) {
+        y += 116.0 + 10.0;
+    }
     if h.timer {
         y += 52.0 + 10.0;
     }
@@ -83,6 +86,10 @@ pub fn draw(ui: &mut Ui) {
 
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0));
+        a.cut_top(10.0);
+    }
+    if h.media && st.track.as_ref().is_some_and(|t| t.beside.is_some()) {
+        beside(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -142,6 +149,51 @@ fn player_target(st: &State, source: &str) -> Option<Act> {
     let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
     let idx = smooth_core::tasks::match_app(source, source, &apps)?;
     Some(Act::Launch(st.apps[idx].id.clone()))
+}
+
+/// The other player that plays too: a smaller row, with its volume at hand.
+/// The second player gets a card like the first, with its own keys.
+fn beside(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(b) = st.track.as_ref().and_then(|t| t.beside.as_ref()) else { return };
+    let tint = st.beside_cover.as_ref().and_then(|k| k.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent);
+    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    let mut a = r.inset(12.0, 12.0);
+    let cover = a.cut_left(92.0);
+    match &st.beside_cover {
+        Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
+        None => {
+            ui.p.fill(cover, 13.0, c.track);
+            ui.picture(&IconRef::App(b.app.clone()), cover.center(44.0, 44.0));
+        }
+    }
+    a.cut_left(14.0);
+    let mut top = a.cut_top(40.0);
+    // Its volume, when Windows lists a sound of that program.
+    let stem = |p: &str| p.rsplit(['\\', '!']).next().unwrap_or(p).trim_end_matches(".exe").trim_end_matches(".EXE").to_lowercase();
+    if let Some(s) = st.sound.sessions.iter().find(|s| !s.exe.is_empty() && stem(&s.exe) == stem(&b.app)) {
+        let v = top.cut_right(92.0);
+        ui.slider(rect(v.x, v.y + 4.0, v.w, 24.0), s.volume, Some(g::VOLUME[2]), tr("Volume"), Slide::App(s.exe.clone()));
+        top.cut_right(8.0);
+    }
+    let artist = if b.artist.is_empty() { st.app_name(&b.app) } else { b.artist.clone() };
+    ui.text(&b.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
+    ui.text(&artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
+    let mut keys = a.cut_bottom(32.0);
+    if b.duration > 0.0 {
+        let now = b.now();
+        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
+        let v = (now / b.duration) as f32;
+        ui.p.fill(bar, 2.0, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        let w = 56.0;
+        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
+        ui.right(&countdown(b.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
+    }
+    use smooth_platform::media::{Button, Cmd};
+    let toggle = Cmd::Preview(b.key, if b.playing { Button::Pause } else { Button::Play });
+    transport_keys(ui, keys, b.playing, b.can_prev.then_some(Cmd::Preview(b.key, Button::Previous)), Some(toggle), b.can_next.then_some(Cmd::Preview(b.key, Button::Next)));
 }
 
 fn media(ui: &mut Ui, r: Rect) {

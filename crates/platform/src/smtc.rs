@@ -50,6 +50,8 @@ impl Smtc {
             s.SetIsPauseEnabled(true)?;
             s.SetIsNextEnabled(true)?;
             s.SetIsPreviousEnabled(true)?;
+            // Out of Windows' list until something plays.
+            s.SetIsEnabled(false)?;
             let p = post.clone();
             s.ButtonPressed(&TypedEventHandler::new(move |_, a: Ref<SystemMediaTransportControlsButtonPressedEventArgs>| {
                 if let Some(a) = a.as_ref() {

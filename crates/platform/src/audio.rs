@@ -356,19 +356,20 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     tx
 }
 pub const BANDS: usize = 5;
-static LISTENING: AtomicU32 = AtomicU32::new(0);
+/// One listener per player shown: the main one, and a second one playing beside it.
+static LISTENING: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 /// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
-/// player has in the media controls.
+/// player has in the media controls. `slot` 0 is the main player, 1 the one beside it.
 /// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<[f32; BANDS]>) {
-    let me = LISTENING.fetch_add(1, Relaxed) + 1;
+pub fn listen(slot: usize, app: String, post: Post<[f32; BANDS]>) {
+    let me = LISTENING[slot].fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
         let mut flat = true;
-        while LISTENING.load(Relaxed) == me {
+        while LISTENING[slot].load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me, &app, &post, &mut flat);
-            if LISTENING.load(Relaxed) != me {
+            let _ = capture(slot, me, &app, &post, &mut flat);
+            if LISTENING[slot].load(Relaxed) != me {
                 break;
             }
             if !flat {
@@ -379,8 +380,8 @@ pub fn listen(app: String, post: Post<[f32; BANDS]>) {
         }
     });
 }
-pub fn stop_listening() {
-    LISTENING.fetch_add(1, Relaxed);
+pub fn stop_listening(slot: usize) {
+    LISTENING[slot].fetch_add(1, Relaxed);
 }
 
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
@@ -405,68 +406,160 @@ fn output_of(e: &IMMDeviceEnumerator, app: &str) -> Result<IMMDevice> {
 fn peak(d: &IMMDevice) -> f32 {
     unsafe { d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.0) }
 }
+fn stem_of(exe: &str) -> String {
+    std::path::Path::new(exe).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
 /// The player itself, then the usual output with any sound at all, then the loudest.
 fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, f32) {
     let app = app.to_lowercase();
     let its = |s: &Session| {
-        let stem = std::path::Path::new(&s.exe).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let stem = stem_of(&s.exe);
         s.playing && stem.len() > 2 && app.contains(&stem)
     };
     (playing.iter().any(its), usual && peak > 0.0, peak)
 }
+/// The process that plays `app` on this output, so that only its own sound is heard.
+fn pid_of(d: &IMMDevice, app: &str) -> Option<u32> {
+    let app = app.to_lowercase();
+    controls(d).ok()?.into_iter().find_map(|(c, _, exe)| unsafe {
+        let stem = stem_of(&exe);
+        let its = stem.len() > 2 && app.contains(&stem) && c.GetState().is_ok_and(|s| s == AudioSessionStateActive);
+        if its {
+            c.GetProcessId().ok()
+        } else {
+            None
+        }
+    })
+}
+
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct Activated(std::sync::mpsc::SyncSender<()>);
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+        let _ = self.0.try_send(());
+        Ok(())
+    }
+}
+impl IAgileObject_Impl for Activated_Impl {}
+/// A PROPVARIANT holding a blob, laid out by hand: the real one would free our blob when dropped.
+#[repr(C)]
+struct BlobVariant {
+    vt: u16,
+    reserved: [u16; 3],
+    size: u32,
+    data: *const u8,
+}
+/// Hears only what one process (and the ones it started) plays. Windows 10 2004 and later.
+unsafe fn process_client(pid: u32) -> Result<(IAudioClient, windows::Win32::Foundation::HANDLE)> {
+    let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
+        },
+    };
+    let v = BlobVariant { vt: windows::Win32::System::Variant::VT_BLOB.0, reserved: [0; 3], size: std::mem::size_of_val(&params) as u32, data: &params as *const _ as *const u8 };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let h: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
+    let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&v as *const BlobVariant as *const _), &h)?;
+    rx.recv_timeout(Duration::from_secs(3)).map_err(|_| Error::from(windows::Win32::Foundation::E_FAIL))?;
+    let (mut hr, mut unk) = (HRESULT(0), None);
+    op.GetActivateResult(&mut hr, &mut unk)?;
+    hr.ok()?;
+    let c: IAudioClient = unk.ok_or_else(|| Error::from(windows::Win32::Foundation::E_FAIL))?.cast()?;
+    let f = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: 48000, nAvgBytesPerSec: 48000 * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+    c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 2_000_000, 0, &f, None)?;
+    let ev = windows::Win32::System::Threading::CreateEventW(None, false, false, None)?;
+    if let Err(e) = c.SetEventHandle(ev) {
+        let _ = windows::Win32::Foundation::CloseHandle(ev);
+        return Err(e);
+    }
+    Ok((c, ev))
+}
 
 const N: usize = 1024;
-fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
+fn capture(slot: usize, me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
     unsafe {
         let e = enumerator()?;
         let d = output_of(&e, app)?;
         let here = take(d.GetId()?);
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-        let f = c.GetMixFormat()?;
-        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
-        CoTaskMemFree(Some(f as _));
-        r?;
-        // The shared mix is always 32-bit float.
-        if bits != 32 || channels == 0 {
-            return Ok(());
-        }
-        let cap: IAudioCaptureClient = c.GetService()?;
-        c.Start()?;
-        let mut ring = vec![0f32; N];
-        let mut at = 0;
-        let mut dance = Dance::default();
-        while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(33));
-            if LISTENING.load(Relaxed) != me {
-                break;
-            }
-            let mut any = false;
-            while cap.GetNextPacketSize()? > 0 {
-                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
-                cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
-                for i in 0..n as usize {
-                    let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
-                    ring[at] = s;
-                    at = (at + 1) % N;
+        // Its own sound if we can find the process; the whole output otherwise.
+        let pid = pid_of(&d, app);
+        let (c, channels, rate, ev) = match pid.and_then(|p| process_client(p).ok()) {
+            Some((c, ev)) => (c, 2, 48000.0, Some(ev)),
+            None => {
+                let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
+                let f = c.GetMixFormat()?;
+                let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
+                let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
+                CoTaskMemFree(Some(f as _));
+                r?;
+                // The shared mix is always 32-bit float.
+                if bits != 32 || channels == 0 {
+                    return Ok(());
                 }
-                any |= n > 0 && !silent;
-                cap.ReleaseBuffer(n)?;
+                (c, channels, rate, None)
             }
-            if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
-                if LISTENING.load(Relaxed) == me {
-                    *flat = levels == [0.0; BANDS];
-                    post(levels);
-                }
-            }
-            // Nothing to hear for two seconds: is it playing somewhere else by now?
-            if dance.quiet > 0 && dance.quiet % 60 == 0 && take(output_of(&e, app)?.GetId()?) != here {
-                break;
-            }
+        };
+        let r = listen_to(slot, me, app, post, flat, &e, &c, channels, rate, &here, pid.filter(|_| ev.is_some()));
+        let _ = c.Stop();
+        if let Some(ev) = ev {
+            let _ = windows::Win32::Foundation::CloseHandle(ev);
         }
-        c.Stop()
+        r
     }
+}
+#[allow(clippy::too_many_arguments)]
+unsafe fn listen_to(
+    slot: usize,
+    me: u32,
+    app: &str,
+    post: &Post<[f32; BANDS]>,
+    flat: &mut bool,
+    e: &IMMDeviceEnumerator,
+    c: &IAudioClient,
+    channels: usize,
+    rate: f32,
+    here: &str,
+    pid: Option<u32>,
+) -> Result<()> {
+    let cap: IAudioCaptureClient = c.GetService()?;
+    c.Start()?;
+    let mut ring = vec![0f32; N];
+    let mut at = 0;
+    let mut dance = Dance::default();
+    while LISTENING[slot].load(Relaxed) == me {
+        std::thread::sleep(Duration::from_millis(33));
+        if LISTENING[slot].load(Relaxed) != me {
+            break;
+        }
+        let mut any = false;
+        while cap.GetNextPacketSize()? > 0 {
+            let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
+            cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
+            let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
+            for i in 0..n as usize {
+                let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
+                ring[at] = s;
+                at = (at + 1) % N;
+            }
+            any |= n > 0 && !silent;
+            cap.ReleaseBuffer(n)?;
+        }
+        if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
+            if LISTENING[slot].load(Relaxed) == me {
+                *flat = levels == [0.0; BANDS];
+                post(levels);
+            }
+        }
+        // Nothing to hear for two seconds: is it playing somewhere else by now, or from another process?
+        if dance.quiet > 0 && dance.quiet % 60 == 0 {
+            let d = output_of(e, app)?;
+            if take(d.GetId()?) != here || pid.is_some_and(|p| pid_of(&d, app) != Some(p)) {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 const SILENCE: f32 = -120.0;

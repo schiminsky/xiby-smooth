@@ -28,6 +28,48 @@ pub struct Track {
     pub can_seek: bool,
     /// How many apps offer something to play.
     pub sources: usize,
+    /// Another player that plays at the same time, as music under a video.
+    pub beside: Option<Beside>,
+}
+
+/// A second player, playing too: shown small, next to the first.
+#[derive(Clone, Debug)]
+pub struct Beside {
+    /// To press its keys with `Cmd::Preview`.
+    pub key: u64,
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<Arc<Pixels>>,
+    pub playing: bool,
+    /// Seconds at the moment `at`.
+    pub position: f64,
+    pub duration: f64,
+    pub at: Instant,
+    pub can_next: bool,
+    pub can_prev: bool,
+}
+impl Beside {
+    pub fn now(&self) -> f64 {
+        let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
+        if self.duration > 0.0 {
+            p.min(self.duration)
+        } else {
+            p
+        }
+    }
+}
+impl PartialEq for Beside {
+    fn eq(&self, o: &Self) -> bool {
+        let same_cover = match (&self.cover, &o.cover) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        same_cover
+            && (self.key, &self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev)
+                == (o.key, &o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev)
+            && (self.now() - o.now()).abs() < 1.5
+    }
 }
 impl Track {
     pub fn now(&self) -> f64 {
@@ -49,6 +91,7 @@ impl PartialEq for Track {
             && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
             && (self.now() - o.now()).abs() < 1.5
+            && self.beside == o.beside
     }
 }
 
@@ -220,6 +263,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         can_prev: c.IsPreviousEnabled()?,
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
         sources,
+        beside: None,
     })
 }
 
@@ -247,6 +291,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut players = Vec::new();
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
+        let mut beside: Option<Beside> = None;
         loop {
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
@@ -308,13 +353,53 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            // Another one playing too: what it plays is read again when players change, and now and then.
+            if matches!(cmd, Cmd::Sessions | Cmd::Players | Cmd::Song) {
+                // Only another app: two tabs of one browser, or one session seen twice, are not two players.
+                let main = watch.as_ref().and_then(|w| w.session.SourceAppUserModelId().ok()).map(|a| a.to_string());
+                let other = |p: &&Transport| main.as_deref().is_some_and(|m| !p.app.eq_ignore_ascii_case(m));
+                // The one already beside stays while it is paused, so it can be played again; else another that plays.
+                let kept = beside.as_ref().and_then(|b| transports.iter().filter(other).find(|p| p.app == b.app));
+                let pick = kept.or_else(|| transports.iter().filter(other).find(|p| p.state().is_ok_and(|s| s.playing)));
+                beside = pick.and_then(|p| {
+                    let m = p.session.TryGetMediaPropertiesAsync().and_then(|a| a.join()).ok()?;
+                    let title = m.Title().map(|t| t.to_string()).unwrap_or_default();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let artist = m.Artist().map(|t| t.to_string()).unwrap_or_default();
+                    // The same song keeps its picture, so nothing is decoded or drawn again. A picture that was
+                    // not there yet is asked for again: players often send the title before the cover.
+                    let cover = match &beside {
+                        Some(b) if b.app == p.app && b.title == title && b.cover.is_some() => b.cover.clone(),
+                        _ => m.Thumbnail().ok().and_then(|t| cover(&t)).map(Arc::new),
+                    };
+                    let t = read(&p.session, &(title, artist, cover), 0).ok()?;
+                    Some(Beside {
+                        key: p.key,
+                        app: p.app.clone(),
+                        title: t.title,
+                        artist: t.artist,
+                        cover: t.cover,
+                        playing: t.playing,
+                        position: t.position,
+                        duration: t.duration,
+                        at: t.at,
+                        can_next: t.can_next,
+                        can_prev: t.can_prev,
+                    })
+                });
+            }
+            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty()).map(|t| Track { beside: beside.clone(), ..t });
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            // A player that closed does not always say so, and Windows may keep its session for a
+            // while: while something is shown, the list is looked at again now and then.
+            cmd = match if last.is_some() { rx.recv_timeout(std::time::Duration::from_secs(4)) } else { rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) } {
                 Ok(c) => c,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Cmd::Sessions,
                 Err(_) => break,
             };
             // Players announce every change several times over.

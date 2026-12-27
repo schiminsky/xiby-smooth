@@ -362,6 +362,7 @@ impl App {
                 let _ = self.to.gear.send(crate::gear::Cmd::Find);
             }
             Act::MacroAdd => self.submit(Field::MacroText),
+            Act::Beside => self.act(Act::Toggle(What::Home), at),
             Act::MacroDelete(i) => self.set(|c| {
                 if i < c.macros.list.len() {
                     c.macros.list.remove(i);

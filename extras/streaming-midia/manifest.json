@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "Streaming no controle de mídia",
+  "version": "1.2",
+  "description": "Mostra no controle de mídia do Windows (e no Xiby Smooth) o título e a capa do que está passando na Netflix e em outros serviços que não informam isso sozinhos.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "netflix.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/*",
+        "https://*.disneyplus.com/*",
+        "https://*.max.com/*",
+        "https://*.hbomax.com/*",
+        "https://*.crunchyroll.com/*",
+        "https://globoplay.globo.com/*",
+        "https://*.paramountplus.com/*",
+        "https://tv.apple.com/*",
+        "https://mubi.com/*"
+      ],
+      "js": [
+        "outros.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/*",
+        "https://*.disneyplus.com/*",
+        "https://*.max.com/*",
+        "https://*.hbomax.com/*",
+        "https://*.crunchyroll.com/*",
+        "https://globoplay.globo.com/*",
+        "https://*.paramountplus.com/*",
+        "https://tv.apple.com/*",
+        "https://mubi.com/*"
+      ],
+      "js": [
+        "ponte.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "fundo.js"
+  },
+  "host_permissions": [
+    "https://api.tvmaze.com/*",
+    "https://pt.wikipedia.org/*",
+    "https://en.wikipedia.org/*"
+  ]
+}

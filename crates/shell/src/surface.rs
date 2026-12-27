@@ -252,6 +252,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    wave2: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -281,6 +282,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            wave2: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -385,30 +387,39 @@ impl Page {
                 }
             }
         }
-        match self.out.wave {
-            Some((r, c)) => {
-                let r = px(r, k);
-                match &mut self.wave {
-                    Some((at, col, w)) if *at == r => {
-                        if *col != c {
-                            *col = c;
-                            w.color(cx.gfx, c)?;
+        for second in [false, true] {
+            let want = if second { self.out.wave2 } else { self.out.wave };
+            let mut have = if second { self.wave2.take() } else { self.wave.take() };
+            match want {
+                Some((r, c)) => {
+                    let r = px(r, k);
+                    match &mut have {
+                        Some((at, col, w)) if *at == r => {
+                            if *col != c {
+                                *col = c;
+                                w.color(cx.gfx, c)?;
+                            }
+                        }
+                        _ => {
+                            if let Some(w) = have.take() {
+                                self.drop_part(&w.2.visual);
+                            }
+                            let w = Wave::new(cx.gfx, r, c)?;
+                            kids.InsertAtTop(&w.visual)?;
+                            have = Some((r, c, w));
                         }
                     }
-                    _ => {
-                        if let Some(w) = self.wave.take() {
-                            self.drop_part(&w.2.visual);
-                        }
-                        let w = Wave::new(cx.gfx, r, c)?;
-                        kids.InsertAtTop(&w.visual)?;
-                        self.wave = Some((r, c, w));
+                }
+                None => {
+                    if let Some(w) = have.take() {
+                        self.drop_part(&w.2.visual);
                     }
                 }
             }
-            None => {
-                if let Some(w) = self.wave.take() {
-                    self.drop_part(&w.2.visual);
-                }
+            if second {
+                self.wave2 = have;
+            } else {
+                self.wave = have;
             }
         }
         match self.out.marquee.clone() {
@@ -622,8 +633,13 @@ impl Page {
             let _ = w.2.set(v, time);
         }
     }
+    pub fn beside_levels(&self, v: &[f32; 5], time: Duration) {
+        if let Some(w) = &self.wave2 {
+            let _ = w.2.set(v, time);
+        }
+    }
     pub fn has_wave(&self) -> bool {
-        self.wave.is_some()
+        self.wave.is_some() || self.wave2.is_some()
     }
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.

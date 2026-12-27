@@ -211,6 +211,7 @@ pub struct App {
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
+    listening_beside: Option<String>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -328,6 +329,7 @@ impl App {
             wheeled: None,
             visible: true,
             listening: None,
+            listening_beside: None,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -547,13 +549,27 @@ impl App {
         if player != self.listening {
             self.listening = player.clone();
             if let Some(app) = player {
-                audio::listen(app, self.link.post(Msg::Levels));
+                audio::listen(0, app, self.link.post(Msg::Levels));
             } else {
-                audio::stop_listening();
+                audio::stop_listening(0);
                 self.st.levels = [0.0; os::audio::BANDS];
                 let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                 for s in &self.screens {
                     s.levels(&[0.0; 5], time);
+                }
+            }
+        }
+        // The player beside it has its own wave, moved by its own sound.
+        let beside = self.st.track.as_ref().filter(|_| dance).and_then(|t| t.beside.as_ref()).map(|b| b.app.clone());
+        if beside != self.listening_beside {
+            self.listening_beside = beside.clone();
+            if let Some(app) = beside {
+                audio::listen(1, app, self.link.post(Msg::BesideLevels));
+            } else {
+                audio::stop_listening(1);
+                let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
+                for s in &self.screens {
+                    s.beside_levels(&[0.0; 5], time);
                 }
             }
         }
@@ -950,6 +966,14 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                match t.as_ref().and_then(|t| t.beside.as_ref()).and_then(|b| b.cover.clone()) {
+                    Some(p) if !st.beside_cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {
+                        let tint = smooth_core::color::accent(&p.rgba());
+                        st.beside_cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
+                    }
+                    Some(_) => {}
+                    None => st.beside_cover = None,
+                }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
             }
@@ -960,6 +984,14 @@ impl App {
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
                     s.levels(&v, Duration::from_millis(60));
+                }
+            }
+            Msg::BesideLevels(v) => {
+                if self.listening_beside.is_none() {
+                    return;
+                }
+                for s in &self.screens {
+                    s.beside_levels(&v, Duration::from_millis(60));
                 }
             }
             Msg::Sound(mut s) => {
@@ -1748,7 +1780,8 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        // Home shows the volume of a second player.
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Home);
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -2358,7 +2391,8 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
-        audio::stop_listening();
+        audio::stop_listening(0);
+        audio::stop_listening(1);
         keys::stop();
         tray::stop();
         self.screens.clear();
