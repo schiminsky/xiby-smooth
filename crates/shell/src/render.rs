@@ -219,6 +219,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "player" => What::Player(false),
         "player2" => What::Player(true),
         "menu" => What::Menu(Menu::App("Notes".into())),
+        // What this computer really has: the projects of Visual Studio Code, the folders of Explorer.
+        "menu-recent" | "menu-recent-explorer" => {
+            st.app_recent = os::recent::of(if name == "menu-recent" { "Microsoft.VisualStudioCode" } else { "Microsoft.Windows.Explorer" });
+            What::Menu(Menu::App("Notes".into()))
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),

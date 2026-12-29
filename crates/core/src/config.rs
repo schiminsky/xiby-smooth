@@ -152,6 +152,15 @@ pub struct Config {
     pub ai: Ai,
     pub lighting: crate::lighting::Lighting,
     pub macros: Macros,
+    pub spotify: SpotifyCfg,
+}
+
+/// The account's own app at developer.spotify.com: the Web API (search of albums and
+/// playlists, the queue) then has a quota of its own, not the one shared by every librespot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpotifyCfg {
+    pub client_id: String,
 }
 
 /// Text typed, or keys pressed, when a shortcut is pressed anywhere.
@@ -518,6 +527,7 @@ impl Config {
             ai: section(&t, "ai"),
             lighting: section(&t, "lighting"),
             macros: section(&t, "macros"),
+            spotify: section(&t, "spotify"),
         };
         c.repair();
         c

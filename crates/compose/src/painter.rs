@@ -222,9 +222,21 @@ pub struct Bitmap {
     gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
 }
 
+/// Bytes held by every picture alive, and how many there are (for the memory report).
+pub static PICTURES: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        PICTURES[0].fetch_sub(self.bgra.len(), std::sync::atomic::Ordering::Relaxed);
+        PICTURES[1].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Bitmap {
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
+        PICTURES[0].fetch_add(bgra.len(), std::sync::atomic::Ordering::Relaxed);
+        PICTURES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
     }
 }
@@ -529,6 +541,8 @@ impl<'a> Painter<'a> {
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
+        PICTURES[0].fetch_add(b.bgra.len(), std::sync::atomic::Ordering::Relaxed);
+        PICTURES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }

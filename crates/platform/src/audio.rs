@@ -380,6 +380,21 @@ pub fn listen(slot: usize, app: String, post: Post<[f32; BANDS]>) {
         }
     });
 }
+/// The processes that play sound right now, on the usual output.
+pub fn playing_pids() -> Vec<u32> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(e) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return vec![] };
+        let Ok(d) = e.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return vec![] };
+        let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return vec![] };
+        let Ok(l) = m.GetSessionEnumerator() else { return vec![] };
+        (0..l.GetCount().unwrap_or(0))
+            .filter_map(|i| l.GetSession(i).ok()?.cast::<IAudioSessionControl2>().ok())
+            .filter(|c| c.GetState().is_ok_and(|s| s == AudioSessionStateActive))
+            .filter_map(|c| c.GetProcessId().ok())
+            .collect()
+    }
+}
 pub fn stop_listening(slot: usize) {
     LISTENING[slot].fetch_add(1, Relaxed);
 }

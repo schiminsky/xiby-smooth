@@ -69,19 +69,26 @@ pub enum Cmd {
     Queue(String),
     /// Play songs like this one (a song or an artist).
     Radio(String),
+    /// Add a playlist to the account's list, or take it off (stop following it).
+    Follow { uri: String, follow: bool },
+    /// The Client ID of the person's own app, for the Web API (empty: the shared one).
+    /// `login`: ask for its permission in the browser now, when it is missing.
+    WebId { id: String, login: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     /// The songs of what plays.
     Queue,
-    #[default]
     Playlists,
     Albums,
     Search,
+    /// What was played last, and shortcuts to where it was played.
+    #[default]
+    Home,
 }
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Playlists, Tab::Albums, Tab::Queue, Tab::Search];
+    pub const ALL: [Tab; 5] = [Tab::Playlists, Tab::Albums, Tab::Queue, Tab::Search, Tab::Home];
     #[cfg_attr(not(windows), allow(dead_code))]
     fn index(self) -> usize {
         self as usize
@@ -117,6 +124,10 @@ pub struct Item {
     pub album: String,
     /// A song's length.
     pub ms: u32,
+    /// When a song was played (seconds since 1970), for what was played last.
+    pub at: i64,
+    /// Where a song was played (a playlist, an album), to play it there again.
+    pub context: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +184,18 @@ pub enum Event {
     Covers(Vec<(String, Vec<u8>)>),
     /// A page, at first empty and loading, then full.
     Page(Page),
+    /// What a search found besides songs.
+    Found(Found),
+    /// Shortcuts to the playlists and albums played last, for the first tab.
+    Shortcuts(Vec<Item>),
+}
+
+/// Artists, albums and playlists a search found; the songs come as the search tab's list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub artists: Vec<Item>,
+    pub albums: Vec<Item>,
+    pub playlists: Vec<Item>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +216,11 @@ pub enum Note {
 #[serde(default)]
 pub struct Saved {
     pub refresh_token: String,
+    /// The person's own app, and its login.
+    pub web_id: String,
+    pub web_refresh: String,
+    /// What the own app was allowed, to ask again when more is needed.
+    pub web_scope: String,
     pub device_id: String,
     pub volume: u8,
 }
@@ -333,8 +361,8 @@ mod tests {
     #[test]
     fn xiby_login() {
         let s = Saved::from_xiby(r#"{"refresh_token":"r","device_id":"d","volume":40,"web_client_id":"x"}"#).unwrap();
-        assert_eq!(s, Saved { refresh_token: "r".into(), device_id: String::new(), volume: 40 });
+        assert_eq!(s, Saved { refresh_token: "r".into(), device_id: String::new(), volume: 40, ..Default::default() });
         assert_eq!(Saved::from_xiby(r#"{"refresh_token":""}"#), None);
-        assert_eq!(Tab::ALL.map(|t| t.index()), [1, 2, 0, 3]);
+        assert_eq!(Tab::ALL.map(|t| t.index()), [1, 2, 0, 3, 4]);
     }
 }

@@ -10,6 +10,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod mem;
 mod overlay;
 mod pick;
 mod render;
@@ -40,6 +41,9 @@ const HELP: &str = "smooth [option]
 /// How long to wait for Explorer where there is nothing else to do.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+#[global_allocator]
+static ALLOC: mem::Counting = mem::Counting;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
@@ -57,6 +61,7 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
+        "" if guard::leave_job() => {}
         "" | "--try" => run(first == "--try"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
@@ -68,6 +73,7 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
+        "--gpu" => smooth_platform::sensors::serve(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
@@ -88,6 +94,7 @@ fn main() {
 }
 
 fn run(trial: bool) {
+    mem::start();
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.

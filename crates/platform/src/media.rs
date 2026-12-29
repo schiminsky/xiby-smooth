@@ -197,6 +197,86 @@ impl Drop for Transport {
 
 const TICKS: f64 = 1e7;
 
+/// The key of a player found by its window, not through Windows' media controls.
+const LOCAL: u64 = u64::MAX;
+/// Video players that often do not tell Windows what they play.
+const LOCAL_PLAYERS: [&str; 9] = ["mpc-hc64", "mpc-hc", "mpc-be64", "mpc-be", "vlc", "potplayermini64", "potplayermini", "mpv", "kmplayer64x"];
+
+/// A video player found by its window: what it plays is its title.
+#[derive(Clone)]
+struct Local {
+    hwnd: isize,
+    pid: u32,
+    exe: String,
+    title: String,
+}
+
+/// What a player's window title says it plays: without the file's ending, nor the player's name.
+fn clean_title(t: &str) -> String {
+    let mut t = t.trim().to_string();
+    for tail in [" - VLC media player", " - MPC-BE", " - MPC-HC", " - PotPlayer", " - mpv", " - KMPlayer"] {
+        if let Some(x) = t.strip_suffix(tail) {
+            t = x.to_string();
+        }
+    }
+    if let Some((stem, ext)) = t.rsplit_once('.') {
+        let ext = ext.to_lowercase();
+        if ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "ts", "flv", "mpg", "mpeg", "mp3", "flac", "m4a", "ogg", "wav"].contains(&ext.as_str()) {
+            t = stem.to_string();
+        }
+    }
+    t.trim().to_string()
+}
+
+/// The windows of the known video players.
+fn local_windows() -> Vec<Local> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GetWindow, GW_OWNER};
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let out = &mut *(l.0 as *mut Vec<(isize, u32)>);
+        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            out.push((h.0 as isize, pid));
+        }
+        true.into()
+    }
+    let mut all: Vec<(isize, u32)> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
+    }
+    let mut seen = std::collections::HashMap::new();
+    all.into_iter()
+        .filter_map(|(h, pid)| {
+            let exe = seen.entry(pid).or_insert_with(|| crate::util::process_path(pid).unwrap_or_default()).clone();
+            let stem = std::path::Path::new(&exe).file_stem()?.to_string_lossy().to_lowercase();
+            if !LOCAL_PLAYERS.contains(&stem.as_str()) {
+                return None;
+            }
+            let mut b = [0u16; 512];
+            let n = unsafe { GetWindowTextW(HWND(h as _), &mut b) };
+            let title = clean_title(&String::from_utf16_lossy(&b[..n.max(0) as usize]));
+            // A player with nothing open shows only its own name.
+            let empty = title.is_empty() || ["media player classic home cinema", "mpc-hc", "mpc-be", "vlc media player", "potplayer", "mpv", "kmplayer"].contains(&title.to_lowercase().as_str());
+            (!empty).then_some(Local { hwnd: h, pid, exe, title })
+        })
+        .collect()
+}
+
+/// Presses a key of a player found by its window, as the media keys of a keyboard would.
+fn press_local(hwnd: isize, b: Button) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APPCOMMAND};
+    let c: isize = match b {
+        Button::Play | Button::Pause => 14,
+        Button::Next => 11,
+        Button::Previous => 12,
+    };
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as _)), WM_APPCOMMAND, WPARAM(hwnd as usize), LPARAM(c << 16));
+    }
+}
+
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     let s = r.OpenReadAsync().ok()?.join().ok()?;
     let n = s.Size().ok()?;
@@ -292,6 +372,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
         let mut beside: Option<Beside> = None;
+        let mut local: Option<Local> = None;
+        let mut beside_local_at: Option<(String, Instant)> = None;
         loop {
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
@@ -303,6 +385,9 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         Transport::new(sequence, s.clone(), &own).ok()
                     })
                     .collect();
+            }
+            if let (Cmd::Preview(LOCAL, button), Some(l)) = (&cmd, &local) {
+                press_local(l.hwnd, *button);
             }
             if let Cmd::Preview(key, button) = cmd {
                 if let Some(p) = transports.iter().find(|p| p.key == key) {
@@ -327,6 +412,14 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     cmd = Cmd::Song;
+                }
+            }
+            if let (None, Some(l)) = (&watch, &local) {
+                match cmd {
+                    Cmd::Toggle => press_local(l.hwnd, Button::Play),
+                    Cmd::Next => press_local(l.hwnd, Button::Next),
+                    Cmd::Prev => press_local(l.hwnd, Button::Previous),
+                    _ => {}
                 }
             }
             if let Some(w) = &watch {
@@ -375,6 +468,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         _ => m.Thumbnail().ok().and_then(|t| cover(&t)).map(Arc::new),
                     };
                     let t = read(&p.session, &(title, artist, cover), 0).ok()?;
+                    local = None;
                     Some(Beside {
                         key: p.key,
                         app: p.app.clone(),
@@ -389,15 +483,62 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         can_prev: t.can_prev,
                     })
                 });
+                // A video player that does not tell Windows: found by its window and its sound.
+                if beside.is_none() {
+                    let wins = local_windows();
+                    let kept = local.as_ref().and_then(|l| wins.iter().find(|w| w.hwnd == l.hwnd)).cloned();
+                    let sounding = crate::audio::playing_pids();
+                    // The same video keeps its moment, so nothing is sent again only because time went by.
+                    let before = beside_local_at.take();
+                    let found = kept.or_else(|| wins.into_iter().find(|w| sounding.contains(&w.pid)));
+                    beside = found.as_ref().map(|l| {
+                        let playing = sounding.contains(&l.pid);
+                        Beside {
+                            key: LOCAL,
+                            app: l.exe.clone(),
+                            title: l.title.clone(),
+                            artist: String::new(),
+                            cover: None,
+                            playing,
+                            position: 0.0,
+                            duration: 0.0,
+                            at: before.filter(|(t, _)| *t == l.title).map_or_else(Instant::now, |(_, at)| at),
+                            can_next: true,
+                            can_prev: true,
+                        }
+                    });
+                    beside_local_at = beside.as_ref().map(|b| (b.title.clone(), b.at));
+                    local = found;
+                }
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty()).map(|t| Track { beside: beside.clone(), ..t });
+            let main = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            // Nothing else plays: the video player found by its window is the one shown.
+            let now = match main {
+                Some(t) => Some(Track { beside: beside.clone(), ..t }),
+                None => beside.as_ref().filter(|b| b.key == LOCAL).map(|b| Track {
+                    app: b.app.clone(),
+                    title: b.title.clone(),
+                    artist: String::new(),
+                    cover: None,
+                    playing: b.playing,
+                    position: b.position,
+                    duration: 0.0,
+                    at: b.at,
+                    can_next: true,
+                    can_prev: true,
+                    can_seek: false,
+                    sources: 1,
+                    beside: None,
+                }),
+            };
             if now != last {
                 last = now.clone();
                 post(now);
             }
             // A player that closed does not always say so, and Windows may keep its session for a
             // while: while something is shown, the list is looked at again now and then.
-            cmd = match if last.is_some() { rx.recv_timeout(std::time::Duration::from_secs(4)) } else { rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) } {
+            // Video players found by their window say nothing when they start: they are looked for now and then too.
+            cmd = match rx.recv_timeout(std::time::Duration::from_secs(4)) {
                 Ok(c) => c,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Cmd::Sessions,
                 Err(_) => break,

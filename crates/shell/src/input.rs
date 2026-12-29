@@ -587,6 +587,7 @@ impl App {
                 if let Some(p) = &mut self.st.spotify.playing {
                     p.volume = n;
                 }
+                self.st.spotify.volume_moved = Some((n, Instant::now()));
                 self.to.spotify.send(smooth_spotify::Cmd::Volume(n));
                 self.dirty |= topic::MEDIA;
             }
@@ -722,7 +723,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             } else {
                 // Its programs, by the name Windows gives the player.
-                let stem = app.rsplit('!').next().unwrap_or(&app).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+                let stem = app.rsplit(['!', '\\']).next().unwrap_or(&app).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
                 let name = self.st.app_name(&app);
                 let _ = self.to.audio.send(audio::Cmd::SessionStep(vec![stem], steps));
                 self.wheeled = Some((if name.is_empty() { app.clone() } else { name }, self.screens[n].m.id, r));

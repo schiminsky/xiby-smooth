@@ -33,7 +33,7 @@ pub struct Found {
 
 /// How many memory sticks the helper found.
 fn memory() -> Option<usize> {
-    let text = std::fs::read_to_string(data_dir().join("hardware.json")).ok()?;
+    let text = smooth_platform::sensors::hardware()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("memory_lights")?.as_u64().map(|n| n as usize)
 }
@@ -126,6 +126,76 @@ pub fn start(link: &Link, l: &Lighting) -> Sender<Cmd> {
 static MACROS: Mutex<Vec<Macro>> = Mutex::new(Vec::new());
 static KEYS: AtomicU32 = AtomicU32::new(0);
 const RELOAD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 7;
+/// The side buttons that run macros: (modifiers, button 4 or 5, number in the list).
+static BUTTONS: Mutex<Vec<(u32, u8, usize)>> = Mutex::new(Vec::new());
+/// The window that hears the mouse's buttons, once made.
+static EARS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The mouse's side buttons are heard as raw input: Windows sends a copy of what the mouse does and
+/// never waits for us. A hook on the mouse (WH_MOUSE_LL) could keep the button from the window below,
+/// but made every click wait on Smooth, and froze the whole screen at times. The click still goes
+/// to the window below, as it would without Smooth.
+fn listen_to_mouse(on: bool) {
+    use windows::Win32::UI::Input::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let mut h = EARS.load(Relaxed);
+        if on && h == 0 {
+            if let Ok(w) = CreateWindowExW(Default::default(), windows::core::w!("Message"), None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) {
+                h = w.0 as isize;
+                EARS.store(h, Relaxed);
+            }
+        }
+        if h == 0 {
+            return;
+        }
+        let device = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 2,
+            dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+            hwndTarget: if on { windows::Win32::Foundation::HWND(h as _) } else { Default::default() },
+        };
+        let _ = RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
+/// A side button pressed: the macro it has, if the modifiers held are the ones it wants.
+fn heard(l: windows::Win32::Foundation::LPARAM) -> Option<usize> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::Input::*;
+    unsafe {
+        let mut raw = RAWINPUT::default();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let n = GetRawInputData(HRAWINPUT(l.0 as _), RID_INPUT, Some(&mut raw as *mut _ as _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+        if n == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE.0 {
+            return None;
+        }
+        // RI_MOUSE_BUTTON_4_DOWN and RI_MOUSE_BUTTON_5_DOWN.
+        let flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
+        let button = if flags & 0x0040 != 0 {
+            4
+        } else if flags & 0x0100 != 0 {
+            5
+        } else {
+            return None;
+        };
+        let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
+        let mut mods = 0;
+        if held(VK_CONTROL) {
+            mods |= macros::CTRL;
+        }
+        if held(VK_MENU) {
+            mods |= macros::ALT;
+        }
+        if held(VK_SHIFT) {
+            mods |= macros::SHIFT;
+        }
+        if held(VK_LWIN) || held(VK_RWIN) {
+            mods |= macros::WIN;
+        }
+        BUTTONS.lock().ok()?.iter().find(|x| x.1 == button && x.0 == mods).map(|x| x.2)
+    }
+}
 
 /// Shortcuts that type: on a thread of their own, which waits for them.
 pub fn macros(list: &[Macro]) {
@@ -161,6 +231,16 @@ pub fn macros(list: &[Macro]) {
                         std::thread::spawn(move || run(&t));
                     }
                 }
+                WM_INPUT => {
+                    if let Some(i) = heard(m.lParam) {
+                        let text = MACROS.lock().ok().and_then(|l| l.get(i).map(|m| m.text.clone()));
+                        if let Some(t) = text {
+                            std::thread::spawn(move || run(&t));
+                        }
+                    }
+                    // So that Windows lets go of what it kept for it.
+                    let _ = DefWindowProcW(m.hwnd, m.message, m.wParam, m.lParam);
+                }
                 RELOAD => register(),
                 _ => {}
             }
@@ -180,6 +260,13 @@ fn register() {
                 let _ = RegisterHotKey(None, i as i32 + 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk as u32);
             }
         }
+        // The mouse is watched only while a side button has a macro.
+        let buttons: Vec<_> = list.iter().enumerate().filter_map(|(i, m)| macros::mouse(&m.keys).map(|(mods, b)| (mods, b, i))).collect();
+        let want = !buttons.is_empty();
+        if let Ok(mut b) = BUTTONS.lock() {
+            *b = buttons;
+        }
+        listen_to_mouse(want);
     }
 }
 
@@ -187,7 +274,8 @@ fn register() {
 pub fn run(text: &str) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let held = || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
-    for _ in 0..100 {
+    // Up to three seconds: Ctrl+Mouse4 is often let go only after the click.
+    for _ in 0..300 {
         if !held() {
             break;
         }
@@ -195,11 +283,11 @@ pub fn run(text: &str) {
     }
     let key = |vk: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: smooth_platform::keys::OURS, ..Default::default() } },
     };
     let unicode = |c: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: smooth_platform::keys::OURS, ..Default::default() } },
     };
     let send = |v: &[INPUT]| {
         if !v.is_empty() {
@@ -218,6 +306,11 @@ pub fn run(text: &str) {
                     }
                 }
                 send(&v);
+            }
+            // Win+Down and Win+Up are done to the window itself: a Win pressed by a program can be
+            // kept back by whoever watches the keyboard, and stay down for every click after it.
+            Step::Press(mods, k) if mods == [macros::VK_LWIN] && (k == VK_DOWN.0 || k == VK_UP.0) => {
+                smooth_platform::wins::resize(smooth_platform::wins::foreground(), k == VK_UP.0);
             }
             Step::Press(mods, k) => {
                 let mut v: Vec<INPUT> = mods.iter().map(|m| key(*m, false)).collect();

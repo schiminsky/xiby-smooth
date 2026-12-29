@@ -133,6 +133,8 @@ pub enum Field {
     MacroKeys,
     MacroText,
     SpotifySearch,
+    /// The Client ID of the person's own Spotify app.
+    SpotifyId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +255,8 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Something an app was used for, opened again with that app: app id and path.
+    OpenRecent(String, String),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -392,6 +396,8 @@ pub struct State {
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
+    /// What the app whose menu is open was last used for.
+    pub app_recent: Vec<os::recent::Recent>,
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
@@ -494,6 +500,7 @@ impl State {
             apps: vec![],
             wins: vec![],
             owner: Default::default(),
+            app_recent: vec![],
             names: Default::default(),
             active: 0,
             attention: Default::default(),
@@ -745,6 +752,20 @@ pub struct Spot {
     pub pages: Vec<smooth_spotify::Page>,
     /// The colour of each cover, for the band at the top of a page.
     pub tints: HashMap<String, Color>,
+    /// The covers kept on disk as they came (see `cover_file`). Ready to paint they are some
+    /// 150 KB each, so they are let go when the library closes and made again from the files.
+    pub saved: std::collections::HashSet<String>,
+    /// What the last search found besides songs.
+    pub found: smooth_spotify::Found,
+    /// Where the last songs were played, for the first tab.
+    pub shortcuts: Vec<smooth_spotify::Item>,
+    /// The volume just set by the slider: what the player says for a moment after is older.
+    pub volume_moved: Option<(u8, std::time::Instant)>,
+}
+/// Where a cover of the library is kept, by its address.
+pub fn cover_file(url: &str) -> std::path::PathBuf {
+    let id = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    smooth_platform::util::data_dir().join("spotify").join("covers").join(format!("{id:016x}.jpg"))
 }
 impl Spot {
     pub fn ready(&self) -> bool {

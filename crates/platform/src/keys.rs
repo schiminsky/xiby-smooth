@@ -318,7 +318,9 @@ thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
 
-const OURS: usize = 0x534d_4f4f;
+/// Marks the keys Smooth presses itself, so its own watch lets them through untouched. A macro's
+/// Win must not be taken for a Win held by hand: it would be kept back and stay down.
+pub const OURS: usize = 0x534d_4f4f;
 
 /// False if Windows did not take it.
 fn mask_key() -> bool {

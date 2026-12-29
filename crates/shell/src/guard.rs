@@ -13,10 +13,53 @@ pub const PANIC: u32 = 101;
 
 fn spawn(how: &str, pid: u32) {
     if let Ok(exe) = std::env::current_exe() {
-        // Its own process group, so closing a console does not take it along.
-        let _ = Command::new(exe).args([how, &pid.to_string()]).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+        // Its own process group, so closing a console does not take it along; and out of any job,
+        // so that whatever ends Smooth's job (a terminal, WSL going to sleep) does not end the guard too.
+        let flags = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
+        let out = Command::new(&exe).args([how, &pid.to_string()]).creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB.0).spawn();
+        if out.is_err() {
+            let _ = Command::new(exe).args([how, &pid.to_string()]).creation_flags(flags).spawn();
+        }
     }
 }
+
+/// Started inside a job (by a terminal, WSL, an editor), Smooth would end when the job does, the
+/// guard with it, and the taskbar would stay hidden. Then it starts again outside, and this copy ends.
+pub fn leave_job() -> bool {
+    use windows::Win32::System::JobObjects::*;
+    let mut inside = windows::core::BOOL(0);
+    if unsafe { IsProcessInJob(GetCurrentProcess(), None, &mut inside) }.is_err() || !inside.as_bool() {
+        return false;
+    }
+    // Most jobs are harmless: Explorer puts each program it opens in one of its own. A job shared
+    // with other programs is not: whoever made it (an app that runs tools, a terminal) ends
+    // everything in it when it closes or updates.
+    #[repr(C)]
+    struct Ids {
+        assigned: u32,
+        listed: u32,
+        ids: [usize; 64],
+    }
+    let mut l = Ids { assigned: 0, listed: 0, ids: [0; 64] };
+    let _ = unsafe { QueryInformationJobObject(None, JobObjectBasicProcessIdList, &mut l as *mut _ as _, std::mem::size_of::<Ids>() as u32, None) };
+    let me = std::env::current_exe().ok();
+    let others = l.ids[..l.listed.min(64) as usize].iter().any(|p| util::process_path(*p as u32).map(std::path::PathBuf::from) != me);
+    if !others && l.assigned <= l.listed {
+        return false;
+    }
+    // Not in circles: when the new copy is in a job too, it stays there.
+    let mark = util::data_dir().join("leaving-job");
+    let recent = std::fs::metadata(&mark).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(20));
+    if recent {
+        return false;
+    }
+    let _ = std::fs::write(&mark, b"");
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let flags = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
+    // A job that lets its programs out; else Explorer starts it, as if it were opened from there.
+    Command::new(&exe).creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB.0).spawn().is_ok() || Command::new("explorer.exe").arg(&exe).spawn().is_ok()
+}
+
 pub fn start() {
     spawn("--guard", std::process::id());
 }

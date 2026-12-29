@@ -633,7 +633,7 @@ fn gear(l: &mut List) {
     for (i, m) in cfg.macros.list.iter().enumerate() {
         l.button(&m.keys, &m.text.replace('\n', " "), tr("Remove"), Act::MacroDelete(i));
     }
-    l.field(tr("Shortcut"), tr("As Ctrl+Alt+1"), Field::MacroKeys, "Ctrl+Alt+1");
+    l.field(tr("Shortcut"), tr("As Ctrl+Alt+1, or Mouse4"), Field::MacroKeys, "Ctrl+Alt+1");
     l.field(tr("Text"), tr("What it types"), Field::MacroText, tr("Hello{enter}"));
     l.button(tr("New macro"), "", tr("Add"), Act::MacroAdd);
     l.note(tr(
@@ -699,6 +699,7 @@ fn spotify(l: &mut List) {
     if !sp.problem.is_empty() {
         l.note(&sp.problem);
     }
+    l.field(tr("Your own app"), tr("So the search finds albums"), Field::SpotifyId, "Client ID");
     l.note(tr("Smooth shows up in Spotify as a device called Smooth. What it plays is in the pill, and answers the media keys."));
 }
 

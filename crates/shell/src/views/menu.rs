@@ -38,7 +38,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
-            let mut v = vec![];
+            // What it was last used for, first: the reason to right-click it, most of the time.
+            let mut v: Vec<_> = st.app_recent.iter().map(|r| i(if r.folder { g::FOLDER } else { g::FILE }, &r.name, Act::OpenRecent(id.clone(), r.path.clone()))).collect();
+            if !v.is_empty() {
+                v.push(None);
+            }
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {
@@ -151,6 +155,16 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::SHUFFLE, tr("Play shuffled"), sp(Cmd::PlayIn { context: it.uri.clone(), track: String::new(), shuffle: true })));
                 if it.uri.starts_with("spotify:artist:") {
                     v.push(i(g::RADIO, tr("Go to artist radio"), sp(Cmd::Radio(it.uri.clone()))));
+                }
+                // Followed: in the list of the account's playlists.
+                if it.uri.starts_with("spotify:playlist:") {
+                    let followed = st.spotify.lists.get(&smooth_spotify::Tab::Playlists).is_some_and(|(l, _)| l.iter().any(|p| p.uri == it.uri));
+                    v.push(None);
+                    v.push(if followed {
+                        i(g::UNPIN, tr("Unfollow"), sp(Cmd::Follow { uri: it.uri.clone(), follow: false }))
+                    } else {
+                        i(g::ADD, tr("Follow"), sp(Cmd::Follow { uri: it.uri.clone(), follow: true }))
+                    });
                 }
             }
             v.push(None);

@@ -1329,8 +1329,6 @@ dependencies = [
 [[package]]
 name = "librespot-audio"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3fe76acb49f58165484303edf0e7bd778f0e6d96f5c59e9d6b6fde1a90d36ff"
 dependencies = [
  "aes",
  "bytes",
@@ -2694,6 +2692,7 @@ name = "smooth-platform"
 version = "0.6.0"
 dependencies = [
  "nvml-wrapper",
+ "serde_json",
  "smooth-core",
  "windows 0.62.2",
  "windows-collections 0.3.2",

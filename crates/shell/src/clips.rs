@@ -132,6 +132,10 @@ impl App {
         if !open && n > 0 || n > LARGE {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
         }
+        // The covers of the Spotify library, while it is closed.
+        if !matches!(self.panel(), Some(What::Library)) {
+            icons.retain(|k, _| !k.starts_with("spotify:"));
+        }
     }
 
     // The list.

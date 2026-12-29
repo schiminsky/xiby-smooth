@@ -15,6 +15,7 @@ pub mod net;
 pub mod notify;
 pub mod power;
 pub mod privacy;
+pub mod recent;
 pub mod sensors;
 pub mod smtc;
 pub mod sqlite;

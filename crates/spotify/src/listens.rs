@@ -10,7 +10,6 @@
 use librespot::core::{session::Session, SpotifyUri};
 use librespot::metadata::{audio::AudioFileFormat, audio::AudioFiles, Episode, Metadata, Track};
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -20,6 +19,8 @@ const VERSION_CODE: i64 = 129_600_518;
 const CORE_VERSION: i64 = 6_005_400_000_002_005;
 const SDK: &str = "0.9.4-rl-essopt-loginsend-onlinesend-bcdsend-heartbeat300.0s/30.0s-modern-payload125kB-batch100";
 const EVENTS: &str = "https://spclient.wg.spotify.com/gabo-receiver-service/v3/events/";
+/// The account's play history, which Recently played shows on every device.
+const HISTORY: &str = "https://spclient.wg.spotify.com/herodotus/spotify.resumption.v1.ResumePointRevisionService/CreateResumePointRevision";
 
 /// Why a song stopped being heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,7 +84,8 @@ pub struct Reporter {
     session: Session,
     app_session: [u8; 16],
     sequence_id: [u8; 20],
-    sequence: i64,
+    /// Each kind of event counts on its own, from 1.
+    sequences: std::collections::HashMap<&'static str, i64>,
     clock: Instant,
 }
 impl Reporter {
@@ -92,7 +94,7 @@ impl Reporter {
         sequence_id.copy_from_slice(&random(20));
         let mut app_session = [0; 16];
         app_session.copy_from_slice(&random(16));
-        Reporter { session, app_session, sequence_id, sequence: 0, clock: Instant::now() }
+        Reporter { session, app_session, sequence_id, sequences: Default::default(), clock: Instant::now() }
     }
 
     /// Sends one song. Under a second is not worth it; Spotify itself counts a play from 30 s.
@@ -117,6 +119,7 @@ impl Reporter {
             }
         }
         let (file, format) = file_of(&files.0).ok_or(Failed::never("no audio file"))?;
+        let duration = files.2;
         let mut audio_id = None;
         for uri in [&heard.uri, &source] {
             let kind = librespot::protocol::extension_kind::ExtensionKind::AUDIO_FILES;
@@ -131,101 +134,179 @@ impl Reporter {
 
         let uri = heard.uri.to_uri().map_err(Failed::never)?;
         let ms = played.as_millis().min(i32::MAX as u128) as i64;
+        let (start, stop) = (millis(heard.started), millis(ended));
+        let done = end == End::Done;
+        let reason_end = if done { "trackdone" } else { "endplay" };
+        // Played from here without a context: the song is its own, as the app writes it.
+        let (context, source) = (uri.as_str(), if matches!(heard.uri, SpotifyUri::Episode { .. }) { "episode" } else { "track" });
+        // One play is one id in every event about it, as in the app.
+        let (playback_id, stream_id) = (random(16), random(16));
+        let session_id = self.session.session_id();
+
         let mut m = Vec::new();
-        bytes(&mut m, 1, &random(16)); // playback_id
+        bytes(&mut m, 1, &playback_id); // playback_id
         bytes(&mut m, 2, &[0; 16]); // parent_playback_id
-        bytes(&mut m, 53, &random(16)); // stream_id
         bytes(&mut m, 4, &file); // media_id
-        bytes(&mut m, 63, hex(&audio_id).as_bytes()); // audio_id
         text(&mut m, 5, "audio"); // media_type
-        text(&mut m, 3, ""); // video_session_id
-        text(&mut m, 24, &uri); // content_uri
-        text(&mut m, 23, &uri); // play_context
-        text(&mut m, 25, ""); // displayed_content_uri
-        text(&mut m, 22, format); // audio_format
-        int(&mut m, 13, millis(heard.started)); // playback_start_time
-        int(&mut m, 56, millis(ended)); // end_timestamp
+        text(&mut m, 9, source); // source_start
+        text(&mut m, 10, "clickrow"); // reason_start
+        text(&mut m, 11, source); // source_end
+        text(&mut m, 12, reason_end); // reason_end
+        int(&mut m, 13, start); // playback_start_time
         int(&mut m, 14, ms); // ms_played
         int(&mut m, 15, ms); // ms_played_nominal
-        for f in [16, 17, 19, 40, 67, 46, 50, 51] {
-            int(&mut m, f, 0); // overlapping, video, fullscreen, external, nominal overlapping, narration, trimmed
-        }
-        text(&mut m, 10, "playbtn"); // reason_start
-        text(&mut m, 12, if end == End::Done { "trackdone" } else { "endplay" }); // reason_end
-        text(&mut m, 9, "librespot"); // source_start
-        text(&mut m, 11, "librespot"); // source_end
-        text(&mut m, 29, "unknown"); // referrer
+        text(&mut m, 22, format); // audio_format
+        text(&mut m, 23, context); // play_context
+        text(&mut m, 24, &uri); // content_uri
         text(&mut m, 28, "context"); // provider
         text(&mut m, 32, "none"); // streaming_rule
-        for f in [20, 26, 27, 42, 43] {
-            int(&mut m, f, 0); // live, downloaded, incognito, offline at start, social listening
-        }
+        int(&mut m, 21, 0); // shuffle
         int(&mut m, 39, 1); // is_assumed_premium
-        text(&mut m, 44, "local"); // connect_controller_device_id_v2
+        bytes(&mut m, 53, &stream_id); // stream_id
+        int(&mut m, 54, 0); // repeating track
+        int(&mut m, 55, 0); // repeating context
+        int(&mut m, 56, stop); // end_timestamp
+        text(&mut m, 59, &session_id); // player_session_id
+        text(&mut m, 64, ""); // jam_session_id
+        text(&mut m, 3, ""); // video_session_id
+        for f in [16, 17, 19, 40, 46, 50, 51, 67] {
+            int(&mut m, f, 0); // overlapping, video, fullscreen, external, narration, trimmed, nominal overlapping
+        }
+        text(&mut m, 25, ""); // displayed_content_uri
+        for f in [20, 26, 27] {
+            int(&mut m, f, 0); // live, downloaded, incognito
+        }
+        text(&mut m, 29, "unknown"); // referrer
         int(&mut m, 37, CORE_VERSION); // core_version
         text(&mut m, 38, "full"); // core_bundle
+        int(&mut m, 42, 0); // offline at start
+        int(&mut m, 43, 0); // social listening
+        text(&mut m, 44, "local"); // connect_controller_device_id_v2
         text(&mut m, 45, "boombox"); // playback_stack
+        bytes(&mut m, 63, hex(&audio_id).as_bytes()); // audio_id
         text(&mut m, 69, "boombox"); // playback_stacks
         text(&mut m, 71, "context-player"); // orchestration_stack
         text(&mut m, 78, "librespot"); // controlling_device_brand
         text(&mut m, 79, "librespot"); // controlling_device_model
         text(&mut m, 80, "computer"); // controlling_device_type
-        text(&mut m, 59, &hex(&self.app_session)); // player_session_id
+
+        // The audio session around it: opened when the song started, closed when it ended.
+        const NO_POSITION: i64 = -1; // u64::MAX on the wire, "no value" as the app writes it
+        let open = message(|v| {
+            text(v, 1, "open");
+            bytes(v, 4, &playback_id);
+            int(v, 7, 0);
+            int(v, 8, 0);
+            int(v, 9, 1);
+            for f in [10, 11, 13] {
+                int(v, f, NO_POSITION);
+            }
+        });
+        let close = message(|v| {
+            text(v, 1, "close");
+            bytes(v, 4, &playback_id);
+            text(v, 5, reason_end);
+            text(v, 6, source);
+        });
+        // A song heard whole, without stops, is one segment from start to end.
+        let whole = done && duration > 0 && (ms - duration).abs() <= 3000;
+        let segment = message(|v| {
+            bytes(v, 1, &playback_id);
+            int(v, 2, 0);
+            int(v, 3, ms);
+            int(v, 4, ms);
+            text(v, 5, "clickrow");
+            text(v, 6, reason_end);
+            double(v, 7, 1.0);
+            int(v, 8, start);
+            int(v, 9, stop);
+            text(v, 13, "audio");
+            text(v, 15, &uri);
+            int(v, 18, 1);
+            text(v, 19, "context");
+            bytes(v, 22, &stream_id);
+            text(v, 25, context);
+            int(v, 33, ms);
+            int(v, 34, ms);
+            text(v, 56, format);
+            text(v, 58, "none");
+            text(v, 62, source);
+            text(v, 63, source);
+            int(v, 73, start);
+        });
 
         let device = self.session.device_id().to_string();
         let client = unhex(&self.session.client_id()).ok_or(Failed::never("client id"))?;
-        let mut fragments = vec![("message", m)];
-        fragments.push(("context_client_id", message(|v| bytes(v, 1, &client))));
-        fragments.push(("context_installation_id", message(|v| bytes(v, 1, &Sha1::digest(device.as_bytes())[..16]))));
-        fragments.push((
-            "context_application_desktop",
-            message(|v| {
-                text(v, 1, VERSION);
-                int(v, 2, VERSION_CODE);
-                bytes(v, 3, &self.app_session);
-            }),
-        ));
-        fragments.push((
-            "context_device_desktop",
-            message(|v| {
-                text(v, 1, librespot::core::config::OS);
-                text(v, 2, "librespot");
-                text(v, 3, "librespot");
-                text(v, 4, &device);
-                text(v, 5, &librespot::core::config::os_version());
-            }),
-        ));
-        fragments.push(("context_time", message(|v| int(v, 1, millis(ended)))));
-        let clock = self.clock.elapsed().as_millis() as i64;
-        fragments.push((
-            "context_monotonic_clock",
-            message(|v| {
-                int(v, 1, 1);
-                int(v, 2, clock);
-            }),
-        ));
-        fragments.push((
-            "context_sdk",
-            message(|v| {
-                text(v, 1, SDK);
-                text(v, 2, "cpp");
-            }),
-        ));
-        fragments.push(("context_client_context_id", Vec::new()));
-
-        self.sequence += 1;
-        let mut envelope = Vec::new();
-        text(&mut envelope, 2, "RawCoreStream");
-        for (name, data) in &fragments {
-            let f = message(|v| {
-                text(v, 1, name);
-                bytes(v, 2, data);
-            });
-            bytes(&mut envelope, 3, &f);
+        // The installation is this computer's Connect device, the same between runs.
+        let installation: Vec<u8> = unhex(&device).unwrap_or_default().into_iter().take(16).collect();
+        let clock_started = self.clock;
+        let app_session = self.app_session;
+        let sequence_id = self.sequence_id;
+        let sequences = &mut self.sequences;
+        let mut envelope = |name: &'static str, data: &[u8], at: i64| -> Vec<u8> {
+            let n = sequences.entry(name).or_insert(0);
+            *n += 1;
+            // An event of the past (the opening of the song): its clock goes back as far.
+            let ago = (millis(SystemTime::now()) - at).max(0);
+            let fragments: Vec<(&str, Vec<u8>)> = vec![
+                ("message", data.to_vec()),
+                ("context_client_id", message(|v| bytes(v, 1, &client))),
+                ("context_installation_id", message(|v| bytes(v, 1, &installation))),
+                (
+                    "context_application_desktop",
+                    message(|v| {
+                        text(v, 1, VERSION);
+                        int(v, 2, VERSION_CODE);
+                        bytes(v, 3, &app_session);
+                    }),
+                ),
+                (
+                    "context_device_desktop",
+                    message(|v| {
+                        text(v, 1, librespot::core::config::OS);
+                        text(v, 4, &device);
+                    }),
+                ),
+                ("context_time", message(|v| int(v, 1, at))),
+                (
+                    "context_monotonic_clock",
+                    message(|v| {
+                        int(v, 1, 1);
+                        int(v, 2, (clock_started.elapsed().as_millis() as i64 - ago).max(0));
+                    }),
+                ),
+                (
+                    "context_sdk",
+                    message(|v| {
+                        text(v, 1, SDK);
+                        text(v, 2, "cpp");
+                    }),
+                ),
+                ("context_client_context_id", Vec::new()),
+            ];
+            let mut e = Vec::new();
+            text(&mut e, 2, name);
+            for (name, data) in &fragments {
+                bytes(
+                    &mut e,
+                    3,
+                    &message(|v| {
+                        text(v, 1, name);
+                        bytes(v, 2, data);
+                    }),
+                );
+            }
+            bytes(&mut e, 4, &sequence_id);
+            int(&mut e, 5, *n);
+            e
+        };
+        let mut events = vec![envelope("AudioSessionEvent", &open, start)];
+        if whole {
+            events.push(envelope("RawCoreStreamSegment", &segment, stop));
         }
-        bytes(&mut envelope, 4, &self.sequence_id);
-        int(&mut envelope, 5, self.sequence);
-        let request = message(|v| bytes(v, 1, &envelope));
+        events.push(envelope("AudioSessionEvent", &close, stop));
+        events.push(envelope("RawCoreStream", &m, stop));
+        let request = message(|v| events.iter().for_each(|e| bytes(v, 1, e)));
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(&request).map_err(Failed::never)?;
         let body = gz.finish().map_err(Failed::never)?;
@@ -242,20 +323,53 @@ impl Reporter {
                 Ok(()) => break,
             }
         }
+        // Recently played, on every device: the play history of the account, as the app writes it.
+        // Not for a skip of a few seconds: from 30 s, or to the end.
+        if ms >= 30_000 || done {
+            let snapshot = message(|v| text(v, 6, &uri));
+            let time = message(|v| {
+                int(v, 1, start.div_euclid(1000));
+                int(v, 2, start.rem_euclid(1000) * 1_000_000);
+            });
+            let revision = message(|v| {
+                bytes(v, 2, &snapshot);
+                bytes(v, 3, &time);
+            });
+            let history = message(|v| {
+                text(v, 2, "spotify:list:play-history:v1");
+                bytes(v, 4, &revision);
+            });
+            if let Err(e) = self.post(HISTORY, &history, false).await {
+                return Ok(format!("{uri}: {} s (history: {e})", played.as_secs()));
+            }
+        }
         Ok(format!("{uri}: {} s", played.as_secs()))
     }
 
     async fn send(&self, body: &[u8]) -> Result<(), Failed> {
+        let answer = self.post(EVENTS, body, true).await?;
+        // PublishEventsResponse { 1 repeated EventError { 1 index, 2 transient, 3 reason } }
+        if let Some(e) = field(&answer, 1) {
+            let again = varint_field(&e, 2) == Some(1);
+            return Err(Failed { why: format!("refused (reason {})", varint_field(&e, 3).unwrap_or(0)), again });
+        }
+        Ok(())
+    }
+
+    /// One protobuf to Spotify's own servers, with the session's tokens; the answer when it worked.
+    async fn post(&self, url: &str, body: &[u8], gzip: bool) -> Result<Vec<u8>, Failed> {
         let token = self.session.login5().auth_token().await.map_err(|e| Failed::now(format!("token: {e}")))?;
         let mut req = reqwest::Client::new()
-            .post(EVENTS)
+            .post(url)
             .header("authorization", format!("{} {}", token.token_type, token.access_token))
             .header("content-type", "application/x-protobuf")
-            .header("content-encoding", "gzip")
             .header("app-platform", "Win32")
             .header("spotify-app-version", VERSION_CODE.to_string())
             .timeout(Duration::from_secs(30))
             .body(body.to_vec());
+        if gzip {
+            req = req.header("content-encoding", "gzip");
+        }
         if let Ok(t) = self.session.spclient().client_token().await {
             req = req.header("client-token", t);
         }
@@ -266,12 +380,7 @@ impl Reporter {
             let again = status.is_server_error() || status.as_u16() == 429 || status.as_u16() == 401;
             return Err(Failed { why: format!("HTTP {status}"), again });
         }
-        // PublishEventsResponse { 1 repeated EventError { 1 index, 2 transient, 3 reason } }
-        if let Some(e) = field(&answer, 1) {
-            let again = varint_field(&e, 2) == Some(1);
-            return Err(Failed { why: format!("refused (reason {})", varint_field(&e, 3).unwrap_or(0)), again });
-        }
-        Ok(())
+        Ok(answer.to_vec())
     }
 }
 
@@ -296,10 +405,10 @@ impl std::fmt::Display for Failed {
 }
 
 /// A song's files and the other releases it can play from; a podcast episode has no others.
-async fn files_of(session: &Session, uri: &SpotifyUri) -> Result<(AudioFiles, Vec<SpotifyUri>), String> {
+async fn files_of(session: &Session, uri: &SpotifyUri) -> Result<(AudioFiles, Vec<SpotifyUri>, i64), String> {
     match uri {
-        SpotifyUri::Episode { .. } => Episode::get(session, uri).await.map(|e| (e.audio, vec![])).map_err(|e| format!("episode: {e}")),
-        _ => Track::get(session, uri).await.map(|t| (t.files, t.alternatives.0)).map_err(|e| format!("track: {e}")),
+        SpotifyUri::Episode { .. } => Episode::get(session, uri).await.map(|e| (e.audio, vec![], e.duration as i64)).map_err(|e| format!("episode: {e}")),
+        _ => Track::get(session, uri).await.map(|t| (t.files, t.alternatives.0, t.duration as i64)).map_err(|e| format!("track: {e}")),
     }
 }
 
@@ -415,6 +524,10 @@ fn text(v: &mut Vec<u8>, field: u64, s: &str) {
 fn int(v: &mut Vec<u8>, field: u64, n: i64) {
     varint(v, field << 3);
     varint(v, n as u64);
+}
+fn double(v: &mut Vec<u8>, field: u64, x: f64) {
+    varint(v, field << 3 | 1);
+    v.extend_from_slice(&x.to_le_bytes());
 }
 fn message(f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut v = Vec::new();

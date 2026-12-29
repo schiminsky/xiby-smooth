@@ -18,7 +18,9 @@ const COLS: f32 = 4.0;
 const GAP: f32 = 12.0;
 const BAND: f32 = 128.0;
 const TITLE: f32 = 32.0;
-const TABS: [Tab; 3] = [Tab::Playlists, Tab::Albums, Tab::Search];
+const TABS: [Tab; 4] = [Tab::Home, Tab::Playlists, Tab::Albums, Tab::Search];
+/// The shortcuts of the first tab: three in a row.
+const CUT: f32 = 52.0;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
     (W.min(ctx.w - 24.0), H.min(ctx.h - 24.0))
@@ -30,6 +32,7 @@ fn tab_name(t: Tab) -> &'static str {
         Tab::Albums => tr("Albums"),
         Tab::Queue => tr("Playing"),
         Tab::Search => tr("Search"),
+        Tab::Home => tr("For you"),
     }
 }
 
@@ -51,9 +54,23 @@ fn name(it: &Item) -> String {
     }
 }
 
+/// How large covers are kept, in pixels.
+pub const COVER: u32 = 192;
+
 /// A cover of the library, or its place while it comes.
 fn cover(ui: &Ui, url: &str, r: Rect, radius: f32) {
-    match ui.st.icons.borrow().get(&format!("spotify:{url}")).cloned().flatten() {
+    let key = format!("spotify:{url}");
+    let known = ui.st.icons.borrow().get(&key).cloned();
+    let b = match known {
+        Some(b) => b,
+        // Let go when the library last closed: made again from what came.
+        None => {
+            let b = ui.st.spotify.saved.contains(url).then(|| std::fs::read(cover_file(url)).ok()).flatten().and_then(|raw| smooth_platform::image::decode(&raw, COVER).ok()).map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra));
+            ui.st.icons.borrow_mut().insert(key, b.clone());
+            b
+        }
+    };
+    match b {
         Some(b) => ui.p.image(&b, r, radius, 1.0),
         None => {
             ui.p.fill(r, radius, ui.c.track);
@@ -101,10 +118,19 @@ fn now(ui: &mut Ui, r: Rect) {
     let mut a = r;
     let side = a.w.min(a.h * 0.42);
     let pic = a.cut_top(side);
-    let ours = st.ours(&p.title);
-    let tint = st.cover.as_ref().filter(|_| ours).and_then(|k| k.2).unwrap_or(c.accent);
-    match st.cover.as_ref().filter(|_| ours) {
-        Some(k) => ui.p.image(&k.1, pic, 12.0, 1.0),
+    // The picture already made for the pill: the first player's, or the one beside it, whichever
+    // is Spotify. A video playing at the same time must not lend its picture.
+    let t = st.track.as_ref();
+    let mine = if t.is_some_and(|t| st.ours(&t.title)) {
+        st.cover.as_ref().map(|k| (k.1.clone(), k.2))
+    } else if t.and_then(|t| t.beside.as_ref()).is_some_and(|b| st.ours(&b.title)) {
+        st.beside_cover.as_ref().map(|k| (k.1.clone(), k.2))
+    } else {
+        None
+    };
+    let tint = mine.as_ref().and_then(|k| k.1).unwrap_or(c.accent);
+    match &mine {
+        Some(k) => ui.p.image(&k.0, pic, 12.0, 1.0),
         None => cover(ui, &p.cover, pic, 12.0),
     }
     a.cut_top(10.0);
@@ -183,12 +209,63 @@ fn right(ui: &mut Ui, mut a: Rect) {
         a.cut_top(8.0);
     }
     let (list, n) = sp.lists.get(&sp.tab).map_or((&[][..], Note::Loading), |(v, n)| (&v[..], *n));
+    if sp.tab == Tab::Home && !(list.is_empty() && sp.shortcuts.is_empty()) {
+        let h = home_height(sp, list.len());
+        ui.out.body = Some((a, h));
+        return;
+    }
     if list.is_empty() {
         let (t, s) = note(n);
         return ui.empty(a, g::HEADPHONES, t, s);
     }
-    let h = if sp.tab == Tab::Search { list.len() as f32 * ROW } else { grid_height(list.len(), a.w) };
+    let h = if sp.tab == Tab::Search { search_height(sp, list.len(), a.w) } else { grid_height(list.len(), a.w) };
     ui.out.body = Some((a, h));
+}
+
+fn home_height(sp: &crate::state::Spot, songs: usize) -> f32 {
+    let cuts = (sp.shortcuts.len() as f32 / 3.0).ceil();
+    let mut h = cuts * CUT + (cuts - 1.0).max(0.0) * 8.0;
+    if songs > 0 {
+        h += 14.0 + TITLE + songs as f32 * ROW;
+    }
+    h
+}
+
+/// The first tab: shortcuts to where the last songs were played, then those songs, newest first.
+fn home(ui: &mut Ui, a: &mut Rect, list: &[Item]) {
+    let (st, c) = (ui.st, ui.c);
+    let sp = &st.spotify;
+    let w = ((a.w - 16.0) / 3.0).floor();
+    for (k, chunk) in sp.shortcuts.chunks(3).enumerate() {
+        if k > 0 {
+            a.cut_top(8.0);
+        }
+        let row = a.cut_top(CUT);
+        for (j, it) in chunk.iter().enumerate() {
+            let r = rect(row.x + j as f32 * (w + 8.0), row.y, w, CUT);
+            ui.p.fill(r, 8.0, c.text.alpha(0.06));
+            let s = ui.spot(r, &name(it), 8.0, Act::Spotify(Cmd::Open(it.uri.clone())));
+            s.alt = Act::Open(What::Menu(Menu::Spotify(it.clone(), String::new())));
+            let mut q = r;
+            cover(ui, &it.cover, q.cut_left(CUT), 8.0);
+            q.cut_left(10.0);
+            q.cut_right(8.0);
+            ui.text(&name(it), rect(q.x, q.cy() - 9.0, q.w, 18.0), 12.5, 600, c.text);
+        }
+    }
+    if list.is_empty() {
+        return;
+    }
+    a.cut_top(14.0);
+    ui.text(tr("Keep listening"), a.cut_top(TITLE), 14.0, 700, c.text);
+    let songs: Vec<Item> = list.iter().map(|it| Item { sub: if it.at > 0 { format!("{} · {}", it.sub, super::home::ago(st, it.at)) } else { it.sub.clone() }, ..it.clone() }).collect();
+    rows(ui, a, &songs, "", true, false, |i, it| {
+        if it.context.is_empty() {
+            Act::Spotify(Cmd::Pick(Tab::Home, i))
+        } else {
+            Act::Spotify(Cmd::PlayIn { context: it.context.clone(), track: it.uri.clone(), shuffle: false })
+        }
+    });
 }
 
 fn tile(w: f32) -> (f32, f32) {
@@ -317,6 +394,19 @@ fn page(ui: &mut Ui, mut a: Rect, pg: &Page) {
     ui.out.body = Some((a, h));
 }
 
+/// The sections of a search beside the songs: artists (round), albums, playlists.
+fn found(sp: &crate::state::Spot) -> [(&'static str, &[Item], bool); 3] {
+    [(tr("Artists"), &sp.found.artists, true), (tr("Albums"), &sp.found.albums, false), (tr("Playlists"), &sp.found.playlists, false)]
+}
+fn search_height(sp: &crate::state::Spot, songs: usize, w: f32) -> f32 {
+    let more: Vec<_> = found(sp).into_iter().filter(|f| !f.1.is_empty()).collect();
+    let mut h = songs as f32 * ROW + if more.is_empty() { 0.0 } else { TITLE };
+    for (_, list, _) in more {
+        h += 12.0 + TITLE + grid_height(list.len(), w);
+    }
+    h
+}
+
 fn page_height(pg: &Page, w: f32) -> f32 {
     let mut h = pg.songs.len() as f32 * ROW;
     if pg.kind == Kind::Artist && !pg.songs.is_empty() {
@@ -352,9 +442,25 @@ pub fn body(ui: &mut Ui) {
         }
         return;
     }
+    if sp.tab == Tab::Home {
+        let list = sp.lists.get(&Tab::Home).map_or(&[][..], |(v, _)| &v[..]);
+        return home(ui, &mut a, list);
+    }
     let Some((list, _)) = sp.lists.get(&sp.tab) else { return };
     if sp.tab == Tab::Search {
+        let more = found(sp);
+        if more.iter().any(|f| !f.1.is_empty()) {
+            ui.text(tr("Songs"), a.cut_top(TITLE), 14.0, 700, c.text);
+        }
         rows(ui, &mut a, list, "", true, false, |i, _| Act::Spotify(Cmd::Pick(Tab::Search, i)));
+        for (title, items, round) in more {
+            if items.is_empty() {
+                continue;
+            }
+            a.cut_top(12.0);
+            ui.text(title, a.cut_top(TITLE), 14.0, 700, c.text);
+            grid(ui, &mut a, items, round);
+        }
     } else {
         grid(ui, &mut a, list, false);
     }

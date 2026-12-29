@@ -397,6 +397,23 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::OpenRecent(id, path) => {
+                self.expect();
+                self.close(false);
+                // Visual Studio Code opens a folder as a project only when given it.
+                let code = smooth_platform::recent::is_code(&id).then(|| {
+                    let running = self.st.owner.iter().find(|(_, o)| **o == id).and_then(|(h, _)| self.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.exe.clone());
+                    smooth_platform::recent::code_exe(running.as_deref())
+                });
+                util::thread("open", move || match code.flatten() {
+                    Some(exe) => {
+                        util::run(&exe.to_string_lossy(), &format!("\"{path}\""), false);
+                    }
+                    None => {
+                        util::open(&path);
+                    }
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -574,8 +591,8 @@ impl App {
             Field::MacroKeys | Field::MacroText => {
                 let keys = self.st.draft(Field::MacroKeys).trim().to_string();
                 let typed = self.st.draft(Field::MacroText).to_string();
-                if smooth_core::macros::hotkey(&keys).is_none() {
-                    self.say(tr("That shortcut is not valid"), tr("As Ctrl+Alt+1: one or more of Ctrl, Alt, Shift and Win, then a key"));
+                if smooth_core::macros::hotkey(&keys).is_none() && smooth_core::macros::mouse(&keys).is_none() {
+                    self.say(tr("That shortcut is not valid"), tr("As Ctrl+Alt+1, or Mouse4 and Mouse5 for the side buttons of the mouse"));
                     self.set_field(Some(Field::MacroKeys));
                 } else if !typed.trim().is_empty() {
                     self.set(|c| c.macros.list.push(smooth_core::macros::Macro { keys, text: typed }));
@@ -662,7 +679,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Logo | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Logo | Field::Github | Field::SpotifyId => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -677,6 +694,10 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::SpotifyId if t != self.st.cfg.spotify.client_id => {
+                self.set(|c| c.spotify.client_id = t.clone());
+                self.to.spotify.send(smooth_spotify::Cmd::WebId { id: t, login: true });
             }
             _ => {}
         }

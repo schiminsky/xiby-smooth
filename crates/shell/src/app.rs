@@ -9,6 +9,7 @@ use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
+use crate::views::library::COVER;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
@@ -349,6 +350,7 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        a.to.spotify.send(smooth_spotify::Cmd::WebId { id: a.st.cfg.spotify.client_id.clone(), login: false });
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -606,6 +608,7 @@ impl App {
                         Some(Island::Cpu) => Some(false),
                         _ => None,
                     },
+                    temps_full: widget == Some(Island::Temps),
                     temps: self.st.cfg.bar.order.contains(&Island::Temps) || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Temps)),
                 };
                 let _ = self.to.stats.send(ask);
@@ -1684,7 +1687,8 @@ impl App {
             let id = self.used.0.clone();
             self.st.screen.add(self.st.today(), &id, secs);
             self.unsaved.screen = true;
-            self.after(Tick::Save, 60_000);
+            // Kept in memory and written now and then, not every minute: closing Smooth writes it too.
+            self.after(Tick::Save, 30 * 60_000);
             self.dirty |= topic::SCREEN;
         }
     }
@@ -1788,6 +1792,7 @@ impl App {
         let watch = matches!(w, What::Quick(Quick::Sound) | What::Home | What::Player(_));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
+            What::Menu(Menu::App(id)) => self.st.app_recent = os::recent::of(id),
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
@@ -1801,7 +1806,7 @@ impl App {
             What::Library => {
                 // The songs of what plays, for "Up next", then the tab.
                 self.to.spotify.send(smooth_spotify::Cmd::List(smooth_spotify::Tab::Queue));
-                let tab = if self.st.spotify.tab == smooth_spotify::Tab::Queue { smooth_spotify::Tab::Playlists } else { self.st.spotify.tab };
+                let tab = if self.st.spotify.tab == smooth_spotify::Tab::Queue { smooth_spotify::Tab::Home } else { self.st.spotify.tab };
                 self.st.spotify.tab = tab;
                 self.to.spotify.send(smooth_spotify::Cmd::List(tab));
             }
@@ -1836,7 +1841,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Logo, &c.bar.logo), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Logo, &c.bar.logo), (Field::Github, &c.feeds.github), (Field::SpotifyId, &c.spotify.client_id)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2283,6 +2288,15 @@ impl App {
                 if let Some(s) = &mut self.smtc {
                     s.show(shown.as_ref());
                 }
+                let mut p = p;
+                if let (Some(p), Some((v, at))) = (&mut p, self.st.spotify.volume_moved) {
+                    // Until the player catches up with the slider, the slider's value stays.
+                    if at.elapsed() < Duration::from_secs(6) && p.volume != v {
+                        p.volume = v;
+                    } else if p.volume == v {
+                        self.st.spotify.volume_moved = None;
+                    }
+                }
                 self.st.spotify.playing = p;
             }
             Event::List { tab, items, note } => {
@@ -2291,14 +2305,21 @@ impl App {
             Event::Covers(c) => {
                 let mut icons = self.st.icons.borrow_mut();
                 for (url, bytes) in c {
-                    let p = os::image::decode(&bytes, 192).ok();
+                    let p = os::image::decode(&bytes, COVER).ok();
                     if let Some(t) = p.as_ref().and_then(|p| smooth_core::color::accent(&p.rgba())) {
                         self.st.spotify.tints.insert(url.clone(), t);
                     }
                     icons.insert(format!("spotify:{url}"), p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                    let file = cover_file(&url);
+                    // Written once: a cover does not change. `update::clean` takes it away after a month.
+                    if file.exists() || file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&file, &bytes).is_ok() {
+                        self.st.spotify.saved.insert(url);
+                    }
                 }
                 self.dirty |= topic::ICONS;
             }
+            Event::Found(f) => sp.found = f,
+            Event::Shortcuts(v) => sp.shortcuts = v,
             Event::Page(p) => {
                 let pages = &mut self.st.spotify.pages;
                 match pages.last_mut() {

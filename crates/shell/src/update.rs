@@ -39,6 +39,14 @@ fn old(exe: &Path) -> PathBuf {
 /// Once nobody needs them any more.
 pub fn clean() {
     clean_beside(&exe());
+    // Covers of the Spotify library not fetched for a month: they come again if needed.
+    let dir = crate::state::cover_file("").with_file_name("");
+    let month = std::time::Duration::from_secs(30 * 24 * 3600);
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > month)) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 pub fn clean_beside(exe: &Path) {
     for f in [new(exe), old(exe)] {

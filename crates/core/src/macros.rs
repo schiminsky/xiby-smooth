@@ -67,6 +67,24 @@ pub fn hotkey(s: &str) -> Option<(u32, u16)> {
     Some((mods, vk?))
 }
 
+/// `Mouse4`, `Ctrl+Mouse5`: the side buttons of a mouse (4 is usually "back", 5 "forward"), with
+/// the modifiers that must be held. Windows has no shortcut for them: a hook watches the mouse.
+pub fn mouse(s: &str) -> Option<(u32, u8)> {
+    let mut mods = 0;
+    let mut button = None;
+    for part in s.split('+').map(|p| p.trim().to_lowercase().replace(' ', "")) {
+        match part.as_str() {
+            "ctrl" | "control" => mods |= CTRL,
+            "alt" => mods |= ALT,
+            "shift" => mods |= SHIFT,
+            "win" => mods |= WIN,
+            "mouse4" | "mouse5" | "mouse 4" | "mouse 5" => button = part.chars().last().and_then(|c| c.to_digit(10)).map(|d| d as u8),
+            _ => return None,
+        }
+    }
+    Some((mods, button?))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Type(String),
@@ -139,6 +157,14 @@ pub fn from_xiby(json: &str) -> Vec<Macro> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mouse_buttons() {
+        assert_eq!(mouse("Mouse4"), Some((0, 4)));
+        assert_eq!(mouse("ctrl + mouse 5"), Some((CTRL, 5)));
+        assert_eq!(mouse("Ctrl+Alt+1"), None);
+        assert_eq!(mouse("Mouse3"), None);
+        assert_eq!(hotkey("Mouse4"), None);
+    }
     #[test]
     fn shortcuts() {
         assert_eq!(hotkey("Ctrl+Alt+1"), Some((CTRL | ALT, b'1' as u16)));

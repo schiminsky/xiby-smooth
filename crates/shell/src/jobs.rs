@@ -208,6 +208,8 @@ pub struct StatsAsk {
     pub top: Option<bool>,
     /// The temperatures too.
     pub temps: bool,
+    /// Everything about the graphics card: the temperatures panel is open.
+    pub temps_full: bool,
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
@@ -235,7 +237,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 continue;
             }
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let file = std::fs::read_to_string(data_dir().join("hardware.json")).ok();
+            let file = os::sensors::hardware();
             let helper = smooth_core::sensors::helper(file.as_deref(), at);
             if let Some(r) = file.as_deref().and_then(smooth_core::sensors::parse) {
                 mine = Some(r);
@@ -243,7 +245,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             if let Some(r) = xiby() {
                 xiby_last = Some(r);
             }
-            let mut t = smooth_core::sensors::merge(mine.as_ref(), gpu.read(), xiby_last.as_ref(), at);
+            let mut t = smooth_core::sensors::merge(mine.as_ref(), gpu.read(ask.temps_full), xiby_last.as_ref(), at);
             if let Some(t) = t.as_mut().filter(|t| t.cpu.is_some() && t.cpu_name.is_empty()) {
                 t.cpu_name = cpu_name.get_or_insert_with(os::sensors::cpu_name).clone();
             }
@@ -377,7 +379,10 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
                 Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                    // Kept for when it cannot be fetched; written only when it changed.
+                    if std::fs::read_to_string(&copy).ok().as_deref() != Some(t.as_str()) {
+                        let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                    }
                     t
                 }
                 _ => std::fs::read_to_string(&copy).unwrap_or_default(),

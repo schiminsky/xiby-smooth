@@ -14,7 +14,7 @@ path = "src/main.rs"
 # Its own, small slice of Win32: it does not need the shell's.
 [dependencies.windows-sys]
 version = "0.61"
-features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security"]
+features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Memory", "Win32_Security", "Win32_Security_Authorization"]
 
 
 [dependencies]
