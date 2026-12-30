@@ -6,10 +6,10 @@ use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
+use crate::views::library::COVER;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
-use crate::views::library::COVER;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
@@ -67,6 +67,8 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    /// The time of the recording moves on; has it ended by itself?
+    Rec,
     Weather,
     Calendars,
     Github,
@@ -230,6 +232,8 @@ pub struct App {
     bubble: (isize, smooth_core::bubble::Bubble),
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
+    /// The video being recorded.
+    pub rec: Option<os::record::Recording>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -342,6 +346,7 @@ impl App {
             shots: Default::default(),
             bubble: Default::default(),
             sketch: None,
+            rec: None,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -615,6 +620,10 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                if let Some(s) = self.st.capture_saved.take_if(|s| s.until <= now) {
+                    self.st.icons.borrow_mut().remove(&s.key());
+                    self.dirty |= topic::PILL;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -682,6 +691,16 @@ impl App {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
                     jobs::towns(&self.link, &q);
+                }
+            }
+            Tick::Rec => {
+                if self.st.recording.is_some() {
+                    if self.rec.as_ref().is_some_and(|r| r.running()) {
+                        self.dirty |= topic::PILL;
+                        self.after(Tick::Rec, 1000);
+                    } else {
+                        self.record();
+                    }
                 }
             }
             Tick::Rescan => {
@@ -1259,6 +1278,26 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
+            Msg::Record => {
+                if self.rec.is_none() {
+                    self.record();
+                }
+            }
+            Msg::Shot(r) => match r {
+                Ok((path, thumb)) => {
+                    let mut icons = self.st.icons.borrow_mut();
+                    if let Some(old) = self.st.capture_saved.take() {
+                        icons.remove(&old.key());
+                    }
+                    let saved = Saved { path, until: Instant::now() + Duration::from_secs(6) };
+                    icons.insert(saved.key(), Some(Bitmap::new(thumb.w, thumb.h, thumb.bgra)));
+                    drop(icons);
+                    self.st.capture_saved = Some(saved);
+                    self.after(Tick::Pill, 6000);
+                    self.dirty |= topic::PILL;
+                }
+                Err(e) => self.say(tr("Could not take the picture"), &e),
+            },
         }
     }
 
@@ -1526,6 +1565,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.find_game();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1678,6 +1718,128 @@ impl App {
         let _ = self.to.power.send(power::Pick::Refresh);
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
+    /// A game among the windows: from a store's games folder, one listed in the settings, or one
+    /// Windows itself knows as a game. Its pill shows while it is open.
+    fn find_game(&mut self) {
+        let listed = &self.st.cfg.games.exes;
+        let game = self
+            .st
+            .wins
+            .iter()
+            .find(|w| {
+                let exe = w.exe.to_lowercase();
+                !exe.is_empty() && (exe.contains("\\steamapps\\common\\") || listed.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe))
+            })
+            .map(|w| {
+                let id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
+                let name = Some(self.st.app_name(&id)).filter(|n| !n.is_empty()).unwrap_or_else(|| w.title.clone());
+                Capture { hwnd: w.hwnd, name, exe: w.exe.clone(), id }
+            });
+        if game != self.st.capture {
+            self.st.capture = game;
+            self.dirty |= topic::PILL;
+        }
+    }
+
+    /// A picture of the game, or of the window in front without one, as the Game Bar takes it.
+    pub fn shot(&mut self) {
+        let (hwnd, name) = self.target();
+        let file = os::capture::folder().join(format!("{name}.png"));
+        let link = self.link.clone();
+        util::thread("shot", move || {
+            let r = os::capture::window_picture(hwnd, &file).and_then(|_| {
+                let p = os::image::load(&file.to_string_lossy(), 0).map_err(|e| e.message())?;
+                os::capture::copy(&p);
+                Ok((file, os::capture::thumb(&p, 56)))
+            });
+            link.send(Msg::Shot(r));
+        });
+    }
+
+    /// The game (or the window in front): what to take, and the name for its file.
+    fn target(&self) -> (isize, String) {
+        let (hwnd, name) = match &self.st.capture {
+            Some(c) => (c.hwnd, c.name.clone()),
+            None => {
+                let h = wins::foreground();
+                let name = self.st.wins.iter().find(|w| w.hwnd == h).and_then(|w| self.st.owner.get(&w.hwnd)).map(|o| self.st.app_name(o)).unwrap_or_default();
+                (h, name)
+            }
+        };
+        let clean: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+        let stamp = smooth_core::date::stamp(util::local_now()).replace(':', "-");
+        (hwnd, format!("{} {stamp}", if clean.trim().is_empty() { "Smooth" } else { clean.trim() }))
+    }
+
+    /// Win+Alt+R: a video of the game, with its sound, made by the graphics card. Again, and it ends.
+    pub fn record(&mut self) {
+        if let Some(r) = self.rec.take() {
+            self.st.recording = None;
+            self.cancel(Tick::Rec);
+            self.dirty |= topic::PILL;
+            let link = self.link.clone();
+            util::thread("record end", move || {
+                let r = r.stop().map(|(path, first)| {
+                    os::capture::copy_file(&path);
+                    let p = first.unwrap_or(os::image::Pixels { w: 1, h: 1, bgra: vec![40, 40, 40, 255] });
+                    (path, os::capture::thumb(&p, 56))
+                });
+                link.send(Msg::Shot(r.map_err(|e| format!("{}: {e}", tr("Could not record")))));
+            });
+            return;
+        }
+        let (hwnd, name) = self.target();
+        let file = os::capture::folder().join(format!("{name}.mp4"));
+        match os::record::Recording::start(hwnd, file) {
+            Ok(r) => {
+                self.rec = Some(r);
+                self.st.recording = Some(Instant::now());
+                self.later(Tick::Rec, 1000);
+                self.dirty |= topic::PILL;
+            }
+            Err(e) => self.say(tr("Could not record"), &e),
+        }
+    }
+
+    /// A part of the screen, dragged over: copied, and saved beside the pictures of games.
+    pub fn snip(&mut self) {
+        // Our own panels should not be in the picture; with none open, the screen stands still at once.
+        let wait = if self.panel().is_some() { 250 } else { 0 };
+        self.close(false);
+        let words = os::snip::Words {
+            area: tr("Drag over what to cut out").into(),
+            window: tr("Window of the game").into(),
+            screen: tr("Whole screen").into(),
+            record: tr("Record (Win+Alt+R)").into(),
+            close: tr("Close (Esc)").into(),
+            pen: tr("Pen").into(),
+            arrow: tr("Arrow").into(),
+            frame: tr("Box").into(),
+            blur: tr("Blur").into(),
+            undo: tr("Undo (Ctrl+Z)").into(),
+            keep: tr("Keep (Enter)").into(),
+        };
+        let (hwnd, name) = self.target();
+        let file = os::capture::folder().join(format!("{name}.png"));
+        let link = self.link.clone();
+        util::thread("snip", move || {
+            std::thread::sleep(Duration::from_millis(wait));
+            let p = match os::snip::freeze(hwnd, words) {
+                Some(os::snip::Choice::Picture(p)) => p,
+                Some(os::snip::Choice::Record) => return link.send(Msg::Record),
+                None => return,
+            };
+            let _ = std::fs::create_dir_all(os::capture::folder());
+            let copied = os::capture::copy(&p);
+            let r = match os::image::save_png(&file, &p) {
+                Ok(()) => Ok((file, os::capture::thumb(&p, 56))),
+                Err(_) if copied => Err("copied, but not saved".into()),
+                Err(e) => Err(e.message()),
+            };
+            link.send(Msg::Shot(r));
+        });
+    }
+
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
         let now = util::now();

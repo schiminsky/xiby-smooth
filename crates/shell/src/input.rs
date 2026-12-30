@@ -1167,6 +1167,10 @@ impl App {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
+            Key::Shot => self.shot(),
+            Key::Snip => self.snip(),
+            Key::Record => self.record(),
+            Key::Capture => self.snip(),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1226,8 +1230,8 @@ impl App {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
-            VK_S if shift => "ms-screenclip:",
-            VK_G => "ms-gamebar:",
+            VK_S if shift => return self.snip(),
+            VK_G => return self.snip(),
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
             VK_E => "explorer.exe",

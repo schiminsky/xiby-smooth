@@ -460,6 +460,16 @@ impl App {
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
             }
+            Act::Record => self.record(),
+            Act::Snip => self.snip(),
+            Act::Trim(path) => {
+                let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+                util::run(&exe, &format!("--trim \"{path}\""), false);
+            }
+            Act::View(path) => {
+                let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+                util::run(&exe, &format!("--view \"{path}\""), false);
+            }
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);

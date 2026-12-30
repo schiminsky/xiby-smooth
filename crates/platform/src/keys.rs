@@ -35,6 +35,14 @@ pub enum Key {
     Mute,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
+    /// Win+Alt+PrtScn: a picture of the game (or of the window in front), as the Game Bar takes.
+    Shot,
+    /// Win+Alt+R, or the round button in the capture pill: recording starts, or ends.
+    Record,
+    /// Win+Shift+S, or the scissors in the capture pill: a part of the screen, cut out by dragging.
+    Snip,
+    /// PrtScn or Win+G: what can be taken of the game, in the pill, for a moment.
+    Capture,
 }
 
 /// Handle standalone Win while leaving Win combinations to Windows.
@@ -266,8 +274,22 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
+        // PrtScn alone: the capture pill, in place of the Snipping Tool (it is a button there).
+        if v == VK_SNAPSHOT && on.win && !self.win && !self.alt && !self.shift && !(self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Capture) };
+        }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            if self.alt && !ctrl && !self.shift && v == VK_SNAPSHOT && on.win {
+                self.kept = true;
+                self.alt_kept = true;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Shot) };
+            }
+            if self.alt && !ctrl && !self.shift && vk == 0x52 && on.win {
+                self.kept = true;
+                self.alt_kept = true;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Record) };
+            }
             if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
@@ -278,9 +300,12 @@ impl Machine {
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
+                    // Win+G: ours, now that the Game Bar is gone.
+                    0x47 if !self.shift => Some(Key::Capture),
                     0x42 if !self.shift => Some(Key::Tray),
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
-                    // Win+Shift+S is a screenshot and stays with Windows.
+                    // Win+Shift+S: our own cut-out, lighter than the Snipping Tool's.
+                    0x53 if self.shift => Some(Key::Snip),
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
                 };
@@ -459,10 +484,18 @@ mod tests {
     }
     #[test]
     fn windows_shortcuts_stay_with_windows() {
-        // Win+E, Win+Shift+S
-        for keys in [&[(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)][..], &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]] {
-            assert!(run(&mut Machine::default(), &ALL, keys).iter().all(|v| *v == Verdict::default()));
-        }
+        // Win+E
+        let keys = [(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)];
+        assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn captures_are_ours() {
+        // Win+Shift+S: our cut-out, not the Snipping Tool's. Win+G: ours, not the Game Bar's.
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+        assert_eq!(v[2].key, Some(Key::Snip));
+        assert!(v[2].swallow);
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (0x47, true), (0x47, false), (LWIN, false)]);
+        assert_eq!(v[1].key, Some(Key::Capture));
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {

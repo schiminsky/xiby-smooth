@@ -76,6 +76,11 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// A picture of a game, saved (or why not).
+    /// A picture taken (of the game or a part of the screen): where it was saved, and a little one of it.
+    Shot(Result<(std::path::PathBuf, smooth_platform::image::Pixels), String>),
+    /// From the still screen: a video instead.
+    Record,
 }
 
 /// A way back to the interface's thread, which it wakes up.

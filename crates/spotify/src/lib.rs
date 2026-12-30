@@ -70,10 +70,16 @@ pub enum Cmd {
     /// Play songs like this one (a song or an artist).
     Radio(String),
     /// Add a playlist to the account's list, or take it off (stop following it).
-    Follow { uri: String, follow: bool },
+    Follow {
+        uri: String,
+        follow: bool,
+    },
     /// The Client ID of the person's own app, for the Web API (empty: the shared one).
     /// `login`: ask for its permission in the browser now, when it is missing.
-    WebId { id: String, login: bool },
+    WebId {
+        id: String,
+        login: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

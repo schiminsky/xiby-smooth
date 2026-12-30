@@ -65,7 +65,15 @@ fn cover(ui: &Ui, url: &str, r: Rect, radius: f32) {
         Some(b) => b,
         // Let go when the library last closed: made again from what came.
         None => {
-            let b = ui.st.spotify.saved.contains(url).then(|| std::fs::read(cover_file(url)).ok()).flatten().and_then(|raw| smooth_platform::image::decode(&raw, COVER).ok()).map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra));
+            let b = ui
+                .st
+                .spotify
+                .saved
+                .contains(url)
+                .then(|| std::fs::read(cover_file(url)).ok())
+                .flatten()
+                .and_then(|raw| smooth_platform::image::decode(&raw, COVER).ok())
+                .map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra));
             ui.st.icons.borrow_mut().insert(key, b.clone());
             b
         }

@@ -231,7 +231,7 @@ fn clean_title(t: &str) -> String {
 /// The windows of the known video players.
 fn local_windows() -> Vec<Local> {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GetWindow, GW_OWNER};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER};
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
         let out = &mut *(l.0 as *mut Vec<(isize, u32)>);
         if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() {

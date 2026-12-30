@@ -47,6 +47,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 st.cfg.bar.logo = l.into();
             }
         }
+        if has("game") {
+            st.capture = Some(crate::state::Capture { hwnd: 0, name: "Path of Exile 2".into(), exe: String::new(), id: "Notes".into() });
+        }
         let width: f32 = val("width").and_then(|s| s.parse().ok()).unwrap_or(1920.0);
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {

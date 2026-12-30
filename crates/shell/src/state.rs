@@ -267,6 +267,14 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Recording starts, or ends.
+    Record,
+    /// A picture, in our viewer.
+    View(String),
+    /// A clip, to cut.
+    Trim(String),
+    /// The screen stands still, to cut out what to keep (our own, in place of the Snipping Tool).
+    Snip,
     Quit,
     RestartExplorer,
 }
@@ -414,6 +422,12 @@ pub struct State {
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     /// The cover of the other player playing too.
     pub beside_cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+    /// A game that is open: its pill shows, and its pictures and videos are taken of its window.
+    pub capture: Option<Capture>,
+    /// What was just taken, shown round in the pill for a moment.
+    pub capture_saved: Option<Saved>,
+    /// Since when a video is being recorded.
+    pub recording: Option<std::time::Instant>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
@@ -515,6 +529,9 @@ impl State {
             players: vec![],
             cover: None,
             beside_cover: None,
+            capture: None,
+            capture_saved: None,
+            recording: None,
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
@@ -761,6 +778,29 @@ pub struct Spot {
     pub shortcuts: Vec<smooth_spotify::Item>,
     /// The volume just set by the slider: what the player says for a moment after is older.
     pub volume_moved: Option<(u8, std::time::Instant)>,
+}
+/// A picture (or video) just taken: where it went, and until when the pill shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub path: std::path::PathBuf,
+    pub until: std::time::Instant,
+}
+impl Saved {
+    /// Its little picture, among the icons.
+    pub fn key(&self) -> String {
+        format!("capture:{}", self.path.display())
+    }
+}
+
+/// A game that is open, for the capture pill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    pub hwnd: isize,
+    /// The game's name, as its app is called.
+    pub name: String,
+    pub exe: String,
+    /// Its app, for its icon.
+    pub id: String,
 }
 /// Where a cover of the library is kept, by its address.
 pub fn cover_file(url: &str) -> std::path::PathBuf {

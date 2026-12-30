@@ -733,6 +733,59 @@ fn pill(f: &mut Flow, st: &State) {
     if let Some(x) = st.aside() {
         aside(f, st, x);
     }
+    if let Some(t) = st.recording {
+        recording(f, t);
+    } else if let Some(s) = &st.capture_saved {
+        saved(f, st, s);
+    }
+}
+
+/// While recording: a red dot, how long, and the way to stop. It stays as long as it records.
+fn recording(f: &mut Flow, since: std::time::Instant) {
+    let c = f.c;
+    let s = since.elapsed().as_secs();
+    let time = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+    let w = f.sh.measure("00:00", 12.5, 600, None).0.ceil().max(f.sh.measure(&time, 12.5, 600, None).0.ceil());
+    f.gap(4.0);
+    f.add(10.0 + 10.0 + 8.0 + w + 6.0 + 28.0 + 4.0, |ui, r| {
+        let pill = r.center(r.w, 32.0);
+        ui.p.fill(pill, 16.0, c.bad.alpha(0.18));
+        let mut q = pill;
+        q.cut_left(10.0);
+        let dot = q.cut_left(10.0).center(10.0, 10.0);
+        ui.p.fill(dot, 5.0, c.bad);
+        q.cut_left(8.0);
+        ui.text(&time, q.cut_left(w), 12.5, 600, c.text);
+        q.cut_left(6.0);
+        ui.icon_button(q.cut_left(28.0).center(28.0, 28.0), g::STOP, tr("Stop recording"), Act::Record);
+    });
+    f.gap(8.0);
+}
+
+/// What was just taken, round, in place of the capture pill: a click opens it; a video also has the scissors.
+fn saved(f: &mut Flow, st: &State, s: &Saved) {
+    let c = f.c;
+    let path = s.path.to_string_lossy().into_owned();
+    let video = path.ends_with(".mp4");
+    let pic = st.icon(&s.key());
+    f.gap(4.0);
+    f.add(if video { 32.0 + 30.0 } else { 32.0 }, |ui, r| {
+        let pill = r.center(r.w, 32.0);
+        ui.p.fill(pill, 16.0, c.text.alpha(0.08));
+        let mut q = pill;
+        let round = q.cut_left(32.0);
+        let (label, open) = if video { (tr("Video saved and copied"), Act::Url(path.clone())) } else { (tr("Picture saved and copied"), Act::View(path.clone())) };
+        ui.spot(round, label, 16.0, open);
+        let p = round.center(26.0, 26.0);
+        match pic {
+            Some(b) => ui.p.image(&b, p, 13.0, 1.0),
+            None => ui.p.fill(p, 13.0, c.track),
+        }
+        if video {
+            ui.icon_button(q.cut_left(28.0).center(28.0, 28.0), g::CUT, tr("Cut the clip"), Act::Trim(path));
+        }
+    });
+    f.gap(8.0);
 }
 fn shown(f: &mut Flow, st: &State) {
     let c = f.c;

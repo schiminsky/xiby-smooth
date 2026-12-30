@@ -84,8 +84,16 @@ fn main() {
         "--hardware" => install::hardware(arg(1) == "install"),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
+        "--view" => view(arg(1)),
+        "--trim" => {
+            use smooth_core::i18n::tr;
+            let words = smooth_platform::trim::Words { save: tr("Save the cut").into(), name: tr("cut").into(), saved: tr("Saved and copied").into(), failed: tr("Could not cut").into() };
+            smooth_platform::trim::run(std::path::Path::new(arg(1)), words);
+        }
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
+        // Opened with a picture, as Windows does for the default app.
+        other if std::path::Path::new(other).is_file() => view(other),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
             std::process::exit(2);
@@ -93,7 +101,25 @@ fn main() {
     }
 }
 
+fn view(path: &str) {
+    use smooth_core::i18n::tr;
+    let words = smooth_platform::viewer::Words {
+        copy: tr("Copy").into(),
+        folder: tr("Show in folder").into(),
+        paint: tr("Edit in Paint").into(),
+        delete: tr("Move to the Recycle Bin (Del)").into(),
+        fit: tr("Fit to the window (0)").into(),
+        actual: tr("Actual size (1)").into(),
+    };
+    smooth_platform::viewer::run(std::path::Path::new(path), words);
+}
+
 fn run(trial: bool) {
+    // Pictures open in our viewer if the user picks it; offered in "Open with" from now on.
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.to_string_lossy().into_owned();
+        util::thread("pictures", move || smooth_platform::viewer::register(&exe));
+    }
     mem::start();
     let since = Instant::now();
     while !guard::alone() {

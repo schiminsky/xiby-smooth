@@ -83,7 +83,8 @@ pub fn start() {
         std::thread::sleep(std::time::Duration::from_secs(2));
         let mb = |b: isize| b as f64 / 1048576.0;
         let pics = &smooth_compose::painter::PICTURES;
-        let mut out = format!("rust agora {:.1} MB  pico {:.1} MB  imagens {} = {:.1} MB\n", mb(TOTAL.load(Relaxed)), mb(PEAK.load(Relaxed)), pics[1].load(Relaxed), mb(pics[0].load(Relaxed) as isize));
+        let mut out =
+            format!("rust agora {:.1} MB  pico {:.1} MB  imagens {} = {:.1} MB\n", mb(TOTAL.load(Relaxed)), mb(PEAK.load(Relaxed)), pics[1].load(Relaxed), mb(pics[0].load(Relaxed) as isize));
         let names = NAMES.lock().unwrap().clone();
         let mut rows: Vec<(isize, String)> = names.iter().enumerate().map(|(i, n)| (BY[i].load(Relaxed), n.clone())).collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));

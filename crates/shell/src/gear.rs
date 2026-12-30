@@ -287,7 +287,9 @@ pub fn run(text: &str) {
     };
     let unicode = |c: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: smooth_platform::keys::OURS, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: smooth_platform::keys::OURS, ..Default::default() },
+        },
     };
     let send = |v: &[INPUT]| {
         if !v.is_empty() {

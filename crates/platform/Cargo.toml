@@ -15,3 +15,5 @@ windows-collections.workspace = true
 serde_json.workspace = true
 # The graphics card's temperatures, through the library that comes with the NVIDIA driver.
 nvml-wrapper = "0.13"
+# Pictures and video of a game's window (Windows.Graphics.Capture), for the capture pill.
+windows-capture = "2.0.1"

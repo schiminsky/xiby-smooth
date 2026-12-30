@@ -308,7 +308,13 @@ struct Entry {
 }
 
 enum Inner {
-    Track { title: String, artist: String, duration_ms: u32, cover: String, uri: String },
+    Track {
+        title: String,
+        artist: String,
+        duration_ms: u32,
+        cover: String,
+        uri: String,
+    },
     Playing(u32),
     Paused(u32),
     Stopped,
@@ -316,8 +322,13 @@ enum Inner {
     Shuffle(bool),
     Repeat(bool),
     Playlists(Vec<Entry>),
-    List { tab: Tab, items: Vec<Entry> },
-    ListFailed { tab: Tab },
+    List {
+        tab: Tab,
+        items: Vec<Entry>,
+    },
+    ListFailed {
+        tab: Tab,
+    },
     Page(Page),
     PageFailed(String),
     Covers(Vec<(String, Vec<u8>)>),
@@ -599,7 +610,13 @@ fn find(http: &reqwest::blocking::Client, token: &str, q: &str) -> Result<crate:
     let v: Value = serde_json::from_str(&r.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     // A list may hold nulls where something was taken down.
     let each = |k: &str| v[k]["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|x| x.is_object() && x["uri"].is_string());
-    let item = |x: &Value, sub: String| Item { name: x["name"].as_str().unwrap_or_default().to_string(), sub, cover: web_cover(x), uri: x["uri"].as_str().unwrap_or_default().to_string(), ..Default::default() };
+    let item = |x: &Value, sub: String| Item {
+        name: x["name"].as_str().unwrap_or_default().to_string(),
+        sub,
+        cover: web_cover(x),
+        uri: x["uri"].as_str().unwrap_or_default().to_string(),
+        ..Default::default()
+    };
     let artists = each("artists").map(|x| item(&x, String::new())).collect();
     let albums = each("albums")
         .map(|x| {

@@ -72,7 +72,8 @@ impl App {
         if !self.st.cfg.feeds.clipboard {
             return;
         }
-        let shot = c.picture.is_some_and(|p| p.shot);
+        // Our own capture pill already shows what it copied.
+        let shot = c.picture.is_some_and(|p| p.shot) && !smooth_platform::capture::just_copied();
         // Its editor copies after every stroke. Only the last version is worth keeping.
         let front = wins::foreground();
         let editing = shot && self.st.wins.iter().any(|w| w.hwnd == front && is_shot(&w.exe, None));
